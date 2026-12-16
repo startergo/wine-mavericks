@@ -49,10 +49,13 @@ log "Native tools"
 mkdir -p "$TOOLS"
 ( cd "$TOOLS" && "$SRC/configure" --enable-win64 --without-x --without-freetype --without-mingw \
     --disable-tests >config.out 2>&1 || { tail -50 config.out; exit 1; } )
-make -C "$TOOLS" -j"$JOBS" __tools__
+# Wine 11.x has no __tools__ target; build the tool directories explicitly.
+make -C "$TOOLS" -j"$JOBS" tools/all tools/widl/all tools/winebuild/all tools/winegcc/all \
+  tools/wmc/all tools/wrc/all tools/sfnt2fon/all
 endlog
 
 # 4. i386-apple-darwin cross build
+# --without-opengl only turns off EGL in Wine 11.x; the Mac driver still builds CGL OpenGL.
 log "Configure i386-apple-darwin"
 export PATH="$OSXCROSS_DIR/target/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=10.9
@@ -68,7 +71,7 @@ cd "$OBJ"
   --enable-archs=i386 \
   --disable-tests \
   --with-mingw \
-  --with-opengl \
+  --without-opengl \
   --with-coreaudio \
   --without-vulkan \
   --without-x \

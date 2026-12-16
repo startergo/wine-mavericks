@@ -15,7 +15,7 @@ It runs on an Ubuntu GitHub runner and cross-compiles:
 2. [`scripts/build-deps.sh`](scripts/build-deps.sh) cross-builds FreeType for i386, minimum 10.9.
 3. [`scripts/build-wine.sh`](scripts/build-wine.sh) fetches Wine from the GitHub mirror, applies `patches/*.patch`,
    builds the native build tools, then configures with `--host=i386-apple-darwin17 --enable-archs=i386`,
-   `-mmacosx-version-min=10.9`, OpenGL on, Vulkan off (no Metal on 10.9), and packages `dist/*.tar.xz`.
+   `-mmacosx-version-min=10.9`, Vulkan off (no Metal on 10.9); OpenGL comes from the Mac driver's CGL path (`--without-opengl` only disables EGL), and packages `dist/*.tar.xz`.
 
 Every push builds and uploads the package as a workflow artifact. Pushing a `v*` tag also publishes a release.
 Run it by hand from **Actions → Build Wine for Mavericks (i386) → Run workflow**, with any Wine tag.
