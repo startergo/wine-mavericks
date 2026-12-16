@@ -44,10 +44,11 @@ if [ ${#patches[@]} -gt 0 ]; then
 fi
 endlog
 
-# 3. Native build tools (winebuild, widl, wrc, ... must match the source version)
+# 3. Native build tools (winebuild, widl, wrc, ... must match the source version).
+# sfnt2fon needs the host FreeType (libfreetype-dev) to build the bitmap fonts.
 log "Native tools"
 mkdir -p "$TOOLS"
-( cd "$TOOLS" && "$SRC/configure" --enable-win64 --without-x --without-freetype --without-mingw \
+( cd "$TOOLS" && "$SRC/configure" --enable-win64 --without-x --with-freetype --without-mingw \
     --disable-tests >config.out 2>&1 || { tail -50 config.out; exit 1; } )
 # Wine 11.x has no __tools__ target; build the tool directories explicitly.
 make -C "$TOOLS" -j"$JOBS" tools/all tools/widl/all tools/winebuild/all tools/winegcc/all \
