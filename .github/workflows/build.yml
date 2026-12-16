@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            clang llvm lld cmake make patch cpio xz-utils python3 \
+            clang llvm lld libc++-dev cmake make patch cpio xz-utils python3 \
             libxml2-dev libssl-dev liblzma-dev libbz2-dev zlib1g-dev uuid-dev \
             gcc mingw-w64 flex bison gettext autoconf automake perl pkg-config
 

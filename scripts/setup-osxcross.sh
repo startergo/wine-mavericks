@@ -24,6 +24,23 @@ if [ -n "$SDK_SHA256" ]; then
   echo "$SDK_SHA256  $sdk_tar" | sha256sum -c -
 fi
 
+# The phracker 10.13 SDK has no libc++ headers (usr/include/c++/v1), and the osxcross
+# wrapper refuses every compile without them. Add the host LLVM's copy (libc++-dev).
+: "${LIBCXX_HEADERS:=$(ls -d /usr/lib/llvm-*/include/c++/v1 2>/dev/null | sort -V | tail -1)}"
+if [ -z "$LIBCXX_HEADERS" ] || [ ! -d "$LIBCXX_HEADERS" ]; then
+  echo "libc++ headers not found; install libc++-dev" >&2
+  exit 1
+fi
+tmp="$(mktemp -d)"
+tar -C "$tmp" -xf "$sdk_tar"
+sdk_dir="$tmp/MacOSX${SDK_VERSION}.sdk"
+if [ ! -d "$sdk_dir/usr/include/c++/v1" ]; then
+  mkdir -p "$sdk_dir/usr/include/c++"
+  cp -a "$LIBCXX_HEADERS" "$sdk_dir/usr/include/c++/v1"
+  tar -C "$tmp" -cJf "$sdk_tar" "MacOSX${SDK_VERSION}.sdk"
+fi
+rm -rf "$tmp"
+
 cd "$OSXCROSS_DIR"
 # i386 needs the classic (pre-10.14) SDK; 10.9 is the deployment floor we build for.
 UNATTENDED=1 SDK_VERSION="$SDK_VERSION" OSX_VERSION_MIN=10.9 ./build.sh
