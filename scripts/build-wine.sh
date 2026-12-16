@@ -51,7 +51,7 @@ mkdir -p "$TOOLS"
     --disable-tests >config.out 2>&1 || { tail -50 config.out; exit 1; } )
 # Wine 11.x has no __tools__ target; build the tool directories explicitly.
 make -C "$TOOLS" -j"$JOBS" tools/all tools/widl/all tools/winebuild/all tools/winegcc/all \
-  tools/wmc/all tools/wrc/all tools/sfnt2fon/all
+  tools/wmc/all tools/wrc/all tools/sfnt2fon/all nls/all
 endlog
 
 # 4. i386-apple-darwin cross build

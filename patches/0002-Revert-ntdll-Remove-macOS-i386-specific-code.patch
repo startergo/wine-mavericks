@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:05:41 +0000
+Subject: [PATCH] Revert "ntdll: Remove macOS i386-specific code."
+
+This reverts commit efa29db4d4b62a9b2631a51a88a08b5927151c25.
+---
+ dlls/ntdll/unix/loader.c      | 26 +++++++++++++++++++++++++-
+ dlls/ntdll/unix/signal_i386.c | 28 ++++++++++++++++++++++++++++
+ dlls/ntdll/unix/virtual.c     |  9 +++++++++
+ 3 files changed, 62 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index b981480ef0..c9b83e4c68 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -91,7 +91,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(module);
+ 
+-#if (defined __i386__ || defined __x86_64__) && !defined __APPLE__
++#if defined __i386__ || (defined __x86_64__ && !defined __APPLE__)
+ #define SO_DLLS_SUPPORTED
+ #endif
+ 
+@@ -684,8 +684,19 @@ static NTSTATUS map_so_dll( const IMAGE_NT_HEADERS *nt_descr, HMODULE module )
+ 
+     delta      = (const BYTE *)nt_descr - addr;
+     data_start = delta & ~align_mask;
++#ifdef __APPLE__
++    {
++        Dl_info dli;
++        unsigned long data_size;
++        /* need the mach_header, not the PE header, to give to getsegmentdata(3) */
++        dladdr(addr, &dli);
++        code_end   = getsegmentdata(dli.dli_fbase, "__DATA", &data_size) - addr;
++        data_end   = (code_end + data_size + align_mask) & ~align_mask;
++    }
++#else
+     code_end   = data_start;
+     data_end   = (nt->OptionalHeader.SizeOfImage + delta + align_mask) & ~align_mask;
++#endif
+ 
+     fixup_rva_ptrs( &nt->OptionalHeader.AddressOfEntryPoint, addr, 1 );
+ 
+@@ -885,6 +896,18 @@ static NTSTATUS load_so_dll( void *args )
+ /* only returns false for a valid library of the wrong arch */
+ static int check_library_arch( int fd )
+ {
++#ifdef __APPLE__
++    struct  /* Mach-O header */
++    {
++        unsigned int magic;
++        unsigned int cputype;
++    } header;
++
++    if (read( fd, &header, sizeof(header) ) != sizeof(header)) return 1;
++    if (header.magic != 0xfeedface) return 1;
++    if (sizeof(void *) == sizeof(int)) return !(header.cputype >> 24);
++    else return (header.cputype >> 24) == 1; /* CPU_ARCH_ABI64 */
++#else
+     struct  /* ELF header */
+     {
+         unsigned char magic[4];
+@@ -903,6 +926,7 @@ static int check_library_arch( int fd )
+ #endif
+     if (sizeof(void *) == sizeof(int)) return header.class == 1; /* ELFCLASS32 */
+     else return header.class == 2; /* ELFCLASS64 */
++#endif
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/ntdll/unix/signal_i386.c b/dlls/ntdll/unix/signal_i386.c
+index 646219807f..f99c606ad2 100644
+--- a/dlls/ntdll/unix/signal_i386.c
++++ b/dlls/ntdll/unix/signal_i386.c
+@@ -293,6 +293,32 @@ static inline int set_thread_area( struct modify_ldt_s *ptr )
+ #define FPUX_sig(context)    NULL  /* FIXME */
+ #define XState_sig(context)  NULL  /* FIXME */
+ 
++#elif defined (__APPLE__)
++
++#include <i386/user_ldt.h>
++
++#define EAX_sig(context)     ((context)->uc_mcontext->__ss.__eax)
++#define EBX_sig(context)     ((context)->uc_mcontext->__ss.__ebx)
++#define ECX_sig(context)     ((context)->uc_mcontext->__ss.__ecx)
++#define EDX_sig(context)     ((context)->uc_mcontext->__ss.__edx)
++#define ESI_sig(context)     ((context)->uc_mcontext->__ss.__esi)
++#define EDI_sig(context)     ((context)->uc_mcontext->__ss.__edi)
++#define EBP_sig(context)     ((context)->uc_mcontext->__ss.__ebp)
++#define CS_sig(context)      ((context)->uc_mcontext->__ss.__cs)
++#define DS_sig(context)      ((context)->uc_mcontext->__ss.__ds)
++#define ES_sig(context)      ((context)->uc_mcontext->__ss.__es)
++#define FS_sig(context)      ((context)->uc_mcontext->__ss.__fs)
++#define GS_sig(context)      ((context)->uc_mcontext->__ss.__gs)
++#define SS_sig(context)      ((context)->uc_mcontext->__ss.__ss)
++#define EFL_sig(context)     ((context)->uc_mcontext->__ss.__eflags)
++#define EIP_sig(context)     ((context)->uc_mcontext->__ss.__eip)
++#define ESP_sig(context)     ((context)->uc_mcontext->__ss.__esp)
++#define TRAP_sig(context)    ((context)->uc_mcontext->__es.__trapno)
++#define ERROR_sig(context)   ((context)->uc_mcontext->__es.__err)
++#define FPU_sig(context)     NULL
++#define FPUX_sig(context)    ((void *)&(context)->uc_mcontext->__fs.__fpu_fcw)
++#define XState_sig(context)  NULL  /* FIXME */
++
+ #elif defined(__NetBSD__)
+ 
+ #include <machine/segments.h>
+@@ -2271,6 +2297,8 @@ void ldt_set_entry( WORD sel, LDT_ENTRY entry )
+     ldt_mod.acc1 = entry.HighWord.Bytes.Flags1;
+     ldt_mod.acc2 = entry.HighWord.Bytes.Flags2 >> 4;
+     if (sysi86(SI86DSCR, &ldt_mod) == -1) perror("sysi86");
++#elif defined(__APPLE__)
++    if (i386_set_ldt(sel >> 3, (union ldt_entry *)&entry, 1) < 0) perror("i386_set_ldt");
+ #elif defined(__GNU__)
+     if (i386_set_ldt(mach_thread_self(), sel, (descriptor_list_t)&entry, 1) != KERN_SUCCESS)
+         perror("i386_set_ldt");
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b2df50ab9f..eaadbeebce 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3567,6 +3567,15 @@ void virtual_get_system_info( SYSTEM_BASIC_INFORMATION *info, BOOL wow64 )
+         ULONG64 total = (ULONG64)sinfo.totalram * sinfo.mem_unit;
+         info->MmHighestPhysicalPage = max(1, total / page_size);
+     }
++#elif defined(__APPLE__)
++    /* sysconf(_SC_PHYS_PAGES) is buggy on macOS: in a 32-bit process, it
++     * returns an error on Macs with >4GB of RAM.
++     */
++    INT64 memsize;
++    size_t len = sizeof(memsize);
++
++    if (!sysctlbyname( "hw.memsize", &memsize, &len, NULL, 0 ))
++        info->MmHighestPhysicalPage = max(1, memsize / page_size);
+ #elif defined(_SC_PHYS_PAGES)
+     LONG64 phys_pages = sysconf( _SC_PHYS_PAGES );
+ 
+-- 
+2.43.0
+

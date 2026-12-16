@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:40:44 +0000
+Subject: [PATCH] winebus.sys, mountmgr.sys: Build with the 10.13 SDK and run
+ on macOS 10.9.
+
+---
+ dlls/mountmgr.sys/unixlib.c  |  3 +++
+ dlls/winebus.sys/bus_iohid.c | 17 +++++++++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/dlls/mountmgr.sys/unixlib.c b/dlls/mountmgr.sys/unixlib.c
+index e31aadbf18..e75b29fe12 100644
+--- a/dlls/mountmgr.sys/unixlib.c
++++ b/dlls/mountmgr.sys/unixlib.c
+@@ -335,6 +335,9 @@ static LONGLONG get_free_bytes_for_important_data(int fd)
+     if (!(path = malloc( MAXPATHLEN ))) goto done;
+     if (fcntl( fd, F_GETPATH, path ) == -1) goto done;
+     if (!(url = CFURLCreateFromFileSystemRepresentation( NULL, (UInt8 *)path, strlen( path ), false ))) goto done;
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101300
++    if (!&kCFURLVolumeAvailableCapacityForImportantUsageKey) goto done;  /* needs macOS 10.13 */
++#endif
+     if (!CFURLCopyResourcePropertyForKey( url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &num, NULL )) goto done;
+     CFNumberGetValue( num, kCFNumberLongLongType, &space );
+     if (space == 0)
+diff --git a/dlls/winebus.sys/bus_iohid.c b/dlls/winebus.sys/bus_iohid.c
+index ebfccd49f2..283abb2069 100644
+--- a/dlls/winebus.sys/bus_iohid.c
++++ b/dlls/winebus.sys/bus_iohid.c
+@@ -56,6 +56,23 @@
+ #include <IOKit/IOKitLib.h>
+ #include <IOKit/hid/IOHIDLib.h>
+ #include <IOKit/usb/IOUSBLib.h>
++
++/* The IOUSBHost names are missing from older (and 32-bit) SDKs */
++#ifndef kIOUSBHostInterfaceClassName
++#define kIOUSBHostInterfaceClassName "IOUSBHostInterface"
++#endif
++#ifndef kUSBHostMatchingPropertyInterfaceClass
++#define kUSBHostMatchingPropertyInterfaceClass "bInterfaceClass"
++#endif
++#ifndef kUSBHostMatchingPropertyInterfaceSubClass
++#define kUSBHostMatchingPropertyInterfaceSubClass "bInterfaceSubClass"
++#endif
++#ifndef kUSBHostMatchingPropertyInterfaceProtocol
++#define kUSBHostMatchingPropertyInterfaceProtocol "bInterfaceProtocol"
++#endif
++#ifndef kUSBHostMatchingPropertyInterfaceNumber
++#define kUSBHostMatchingPropertyInterfaceNumber "bInterfaceNumber"
++#endif
+ #undef ULONG
+ #undef E_INVALIDARG
+ #undef E_OUTOFMEMORY
+-- 
+2.43.0
+

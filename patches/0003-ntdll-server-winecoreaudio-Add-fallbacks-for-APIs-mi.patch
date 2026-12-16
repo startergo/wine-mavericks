@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:08:08 +0000
+Subject: [PATCH] ntdll, server, winecoreaudio: Add fallbacks for APIs missing
+ before macOS 10.12.
+
+---
+ dlls/ntdll/unix/sync.c             | 41 +++++++++++++++++++++++++++++-
+ dlls/ntdll/unix/virtual.c          | 11 ++++++++
+ dlls/winecoreaudio.drv/coreaudio.c |  9 +++++++
+ server/request.c                   |  5 ++++
+ 4 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 269990c93e..514278ec94 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -86,6 +86,41 @@ static const char *debugstr_timeout( const LARGE_INTEGER *timeout )
+ }
+ 
+ 
++#ifdef __APPLE__
++#include <AvailabilityMacros.h>
++#endif
++
++#if defined(__APPLE__) && defined(HAVE_CLOCK_GETTIME)
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101200
++/* clock_gettime() only exists on macOS 10.12 and later; it is weak-linked
++ * when deploying to older versions. */
++static int mac_clock_gettime( clockid_t clock_id, struct timespec *ts )
++{
++    if (&clock_gettime) return clock_gettime( clock_id, ts );
++    if (clock_id == CLOCK_MONOTONIC)
++    {
++        static mach_timebase_info_data_t timebase;
++        uint64_t ns;
++
++        if (!timebase.denom) mach_timebase_info( &timebase );
++        ns = mach_absolute_time() * timebase.numer / timebase.denom;
++        ts->tv_sec  = ns / 1000000000;
++        ts->tv_nsec = ns % 1000000000;
++    }
++    else
++    {
++        struct timeval tv;
++
++        gettimeofday( &tv, NULL );
++        ts->tv_sec  = tv.tv_sec;
++        ts->tv_nsec = tv.tv_usec * 1000;
++    }
++    return 0;
++}
++#define clock_gettime mac_clock_gettime
++#endif
++#endif
++
+ /* return a monotonic time counter, in Win32 ticks */
+ static inline ULONGLONG monotonic_counter(void)
+ {
+@@ -94,6 +129,10 @@ static inline ULONGLONG monotonic_counter(void)
+     static mach_timebase_info_data_t timebase;
+ 
+     if (!timebase.denom) mach_timebase_info( &timebase );
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101200
++    /* mach_continuous_time() needs macOS 10.12 */
++    if (!&mach_continuous_time) return mach_absolute_time() * timebase.numer / timebase.denom / 100;
++#endif
+     return mach_continuous_time() * timebase.numer / timebase.denom / 100;
+ #elif defined(HAVE_CLOCK_GETTIME)
+     struct timespec ts;
+@@ -135,7 +174,7 @@ static inline int futex_wake_one( const LONG *addr )
+     return syscall( __NR_futex, addr, FUTEX_WAKE_PRIVATE, 1, NULL, 0, 0 );
+ }
+ 
+-#elif defined(__APPLE__)
++#elif defined(__APPLE__) && MAC_OS_X_VERSION_MIN_REQUIRED >= 101200  /* __ulock_wait() needs 10.12 */
+ 
+ #define USE_FUTEX
+ 
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index eaadbeebce..2782612c78 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -69,6 +69,7 @@
+ # include <mach/mach_vm.h>
+ # include <mach/task.h>
+ # include <mach/thread_state.h>
++# include <AvailabilityMacros.h>
+ # include <mach/vm_map.h>
+ #undef host_page_size
+ #endif
+@@ -6974,6 +6975,16 @@ NTSTATUS WINAPI NtFlushProcessWriteBuffers(void)
+         uintptr_t sp;
+ 
+         /* Request the thread's register pointer values to force the thread to go through a memory barrier */
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101100
++        if (!&thread_get_register_pointer_values)
++        {
++            /* macOS < 10.11: fetching the thread state has the same effect */
++            natural_t state[64];
++            mach_msg_type_number_t state_count = ARRAY_SIZE( state );
++            thread_get_state( threads[i], MACHINE_THREAD_STATE, (thread_state_t)state, &state_count );
++        }
++        else
++#endif
+         thread_get_register_pointer_values( threads[i], &sp, &reg_count, reg_values );
+         mach_port_deallocate( mach_task_self(), threads[i] );
+     }
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index 163faff8bb..7285329a98 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -47,7 +47,16 @@
+ #include <AudioToolbox/AudioFormat.h>
+ #include <AudioToolbox/AudioConverter.h>
+ #include <AudioUnit/AudioUnit.h>
++#include <AvailabilityMacros.h>
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101200
++/* os_unfair_lock needs macOS 10.12; fall back to OSSpinLock (both zero-initialized) */
++#include <libkern/OSAtomic.h>
++#define os_unfair_lock OSSpinLock
++#define os_unfair_lock_lock OSSpinLockLock
++#define os_unfair_lock_unlock OSSpinLockUnlock
++#else
+ #include <os/lock.h>
++#endif
+ 
+ #undef LoadResource
+ #undef CompareString
+diff --git a/server/request.c b/server/request.c
+index 5135ed50cf..da71c6ec7c 100644
+--- a/server/request.c
++++ b/server/request.c
+@@ -46,6 +46,7 @@
+ #include <poll.h>
+ #ifdef __APPLE__
+ # include <mach/mach_time.h>
++# include <AvailabilityMacros.h>
+ #endif
+ 
+ #include "ntstatus.h"
+@@ -491,6 +492,10 @@ timeout_t monotonic_counter(void)
+     static mach_timebase_info_data_t timebase;
+ 
+     if (!timebase.denom) mach_timebase_info( &timebase );
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101200
++    /* mach_continuous_time() needs macOS 10.12 */
++    if (!&mach_continuous_time) return mach_absolute_time() * timebase.numer / timebase.denom / 100;
++#endif
+     return mach_continuous_time() * timebase.numer / timebase.denom / 100;
+ #elif defined(HAVE_CLOCK_GETTIME)
+     struct timespec ts;
+-- 
+2.43.0
+

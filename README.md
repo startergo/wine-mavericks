@@ -32,6 +32,6 @@ On Ubuntu 24.04 with the packages listed in the workflow:
 
 ## Status
 
-Until the i386-darwin patches land in `patches/`, the Wine configure or build step is expected to fail:
+The i386-darwin and 10.9 compatibility patches are in `patches/` (0001-0008). Without them the build fails:
 Wine 11.23 has no 32-bit macOS code paths left. The toolchain, dependency and packaging steps are what this
 first version sets up.

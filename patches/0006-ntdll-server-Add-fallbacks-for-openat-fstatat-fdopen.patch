@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:23:56 +0000
+Subject: [PATCH] ntdll, server: Add fallbacks for openat/fstatat/fdopendir and
+ other file APIs missing before macOS 10.10.
+
+---
+ dlls/ntdll/unix/file.c    |   7 +++
+ include/wine/mac_compat.h | 108 ++++++++++++++++++++++++++++++++++++++
+ server/fd.c               |   1 +
+ 3 files changed, 116 insertions(+)
+ create mode 100644 include/wine/mac_compat.h
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index d99a9a1033..2609e8dcb5 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -125,6 +125,7 @@
+ #include "wine/list.h"
+ #include "wine/debug.h"
+ #include "unix_private.h"
++#include "wine/mac_compat.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(file);
+ WINE_DECLARE_DEBUG_CHANNEL(winediag);
+@@ -901,6 +902,9 @@ static int get_dir_case_sensitivity_attr( int root_fd, const char *dir )
+     attr.commonattr = ATTR_CMN_DEVID|ATTR_CMN_FSID;
+     attr.volattr = attr.dirattr = attr.fileattr = attr.forkattr = 0;
+     get_fsid.size = 0;
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101000
++    if (!&getattrlistat) return -1;  /* needs macOS 10.10 */
++#endif
+     if (getattrlistat( root_fd, dir, &attr, &get_fsid, sizeof(get_fsid), 0 ) != 0 ||
+         get_fsid.size != sizeof(get_fsid))
+         return -1;
+@@ -1876,6 +1880,9 @@ static LONGLONG get_free_bytes_for_important_data(int fd)
+     if (!(path = malloc( MAXPATHLEN ))) goto done;
+     if (fcntl( fd, F_GETPATH, path ) == -1) goto done;
+     if (!(url = CFURLCreateFromFileSystemRepresentation( NULL, (UInt8 *)path, strlen(path), false ))) goto done;
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101300
++    if (!&kCFURLVolumeAvailableCapacityForImportantUsageKey) goto done;  /* needs macOS 10.13 */
++#endif
+     if (!CFURLCopyResourcePropertyForKey( url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &num, NULL )) goto done;
+     CFNumberGetValue( num, kCFNumberLongLongType, &space );
+     if (space == 0)
+diff --git a/include/wine/mac_compat.h b/include/wine/mac_compat.h
+new file mode 100644
+index 0000000000..cc12206cc0
+--- /dev/null
++++ b/include/wine/mac_compat.h
+@@ -0,0 +1,108 @@
++/*
++ * Fallbacks for POSIX *at() functions missing before macOS 10.10
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_WINE_MAC_COMPAT_H
++#define __WINE_WINE_MAC_COMPAT_H
++
++#ifdef __APPLE__
++
++#include <AvailabilityMacros.h>
++
++#if MAC_OS_X_VERSION_MIN_REQUIRED < 101000
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/param.h>
++#include <sys/stat.h>
++
++/* openat(), fstatat() and fdopendir() only exist on macOS 10.10 and later.
++ * They are weak-linked; when they are missing, resolve the path relative to
++ * the directory fd with F_GETPATH instead. This is not race-free, but it is
++ * good enough for the way Wine uses them. */
++
++static inline int wine_mac_at_path( int dirfd, const char *path, char *buf )
++{
++    char dir[MAXPATHLEN];
++
++    if (dirfd == AT_FDCWD || path[0] == '/')
++    {
++        if (strlen( path ) >= MAXPATHLEN) { errno = ENAMETOOLONG; return -1; }
++        strcpy( buf, path );
++        return 0;
++    }
++    if (fcntl( dirfd, F_GETPATH, dir ) == -1) return -1;
++    if (snprintf( buf, MAXPATHLEN, "%s/%s", dir, path ) >= MAXPATHLEN)
++    {
++        errno = ENAMETOOLONG;
++        return -1;
++    }
++    return 0;
++}
++
++static inline int wine_mac_openat( int dirfd, const char *path, int flags, ... )
++{
++    char buf[MAXPATHLEN];
++    mode_t mode = 0;
++
++    if (flags & O_CREAT)
++    {
++        va_list args;
++        va_start( args, flags );
++        mode = va_arg( args, int );
++        va_end( args );
++    }
++    if (&openat) return openat( dirfd, path, flags, mode );
++    if (wine_mac_at_path( dirfd, path, buf ) == -1) return -1;
++    return open( buf, flags, mode );
++}
++
++static inline int wine_mac_fstatat( int dirfd, const char *path, struct stat *st, int flags )
++{
++    char buf[MAXPATHLEN];
++
++    if (&fstatat) return fstatat( dirfd, path, st, flags );
++    if (wine_mac_at_path( dirfd, path, buf ) == -1) return -1;
++    return (flags & AT_SYMLINK_NOFOLLOW) ? lstat( buf, st ) : stat( buf, st );
++}
++
++static inline DIR *wine_mac_fdopendir( int fd )
++{
++    char buf[MAXPATHLEN];
++    DIR *dir;
++
++    if (&fdopendir) return fdopendir( fd );
++    if (fcntl( fd, F_GETPATH, buf ) == -1) return NULL;
++    if (!(dir = opendir( buf ))) return NULL;
++    close( fd );  /* on success, the fd belongs to the DIR */
++    return dir;
++}
++
++#define openat    wine_mac_openat
++#define fstatat   wine_mac_fstatat
++#define fdopendir wine_mac_fdopendir
++
++#endif /* MAC_OS_X_VERSION_MIN_REQUIRED < 101000 */
++
++#endif /* __APPLE__ */
++
++#endif /* __WINE_WINE_MAC_COMPAT_H */
+diff --git a/server/fd.c b/server/fd.c
+index 7384cf0bd8..9810124660 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -105,6 +105,7 @@
+ #include "winioctl.h"
+ #include "ddk/ntifs.h"
+ #include "ddk/wdm.h"
++#include "wine/mac_compat.h"
+ 
+ #if defined(HAVE_SYS_EPOLL_H) && defined(HAVE_EPOLL_CREATE)
+ # include <sys/epoll.h>
+-- 
+2.43.0
+

@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:23:57 +0000
+Subject: [PATCH] winemac.drv: Build for i386 with the 10.13 SDK and load on
+ macOS 10.9 (Carbon name clashes, SDK guards, runtime CAMetalLayer lookup).
+
+---
+ dlls/winemac.drv/cocoa_display.m | 10 ++++++++--
+ dlls/winemac.drv/cocoa_window.m  | 10 ++++++++--
+ dlls/winemac.drv/macdrv_cocoa.h  | 21 +++++++++++++++++++++
+ 3 files changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/winemac.drv/cocoa_display.m b/dlls/winemac.drv/cocoa_display.m
+index 533fc4885d..8689b60473 100644
+--- a/dlls/winemac.drv/cocoa_display.m
++++ b/dlls/winemac.drv/cocoa_display.m
+@@ -202,9 +202,10 @@ static int macdrv_get_gpu_info_from_mtldevice(struct macdrv_gpu* gpu, id<MTLDevi
+     if ((ret = macdrv_get_gpu_info_from_registry_id(gpu, [device registryID])))
+         return ret;
+ 
++#if MAC_OS_X_VERSION_MAX_ALLOWED >= 101500
+     /* Apple GPUs aren't PCI devices and therefore have no device ID
+      * Use the Metal GPUFamily as the device ID */
+-    if (!gpu->device_id && [device supportsFamily:MTLGPUFamilyApple1])
++    if (!gpu->device_id && [device respondsToSelector:@selector(supportsFamily:)] && [device supportsFamily:MTLGPUFamilyApple1])
+     {
+         MTLGPUFamily highest = MTLGPUFamilyApple1;
+         while (1)
+@@ -218,6 +219,7 @@ static int macdrv_get_gpu_info_from_mtldevice(struct macdrv_gpu* gpu, id<MTLDevi
+         }
+         gpu->device_id = highest;
+     }
++#endif
+     return 0;
+ }
+ 
+@@ -965,7 +967,11 @@ int macdrv_get_monitors(CGDirectDisplayID adapter_id, struct macdrv_monitor** ne
+                     CFRelease(edid_data);
+                 }
+ 
+-                monitors[monitor_count].hdr_enabled = (screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0) ? true : false;
++                monitors[monitor_count].hdr_enabled = false;
++#if MAC_OS_X_VERSION_MAX_ALLOWED >= 101500
++                if ([screen respondsToSelector:@selector(maximumPotentialExtendedDynamicRangeColorComponentValue)])
++                    monitors[monitor_count].hdr_enabled = (screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0) ? true : false;
++#endif
+                 monitor_count++;
+                 break;
+             }
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 5921f5dcb0..0ca7e2e6c4 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -243,7 +243,12 @@ - (id) initWithFrame:(NSRect)frame device:(id<MTLDevice>)device;
+ @end
+ 
+ 
++#if MAC_OS_X_VERSION_MAX_ALLOWED >= 101400
+ @interface WineContentView : WineBaseView <NSTextInput, NSViewLayerContentScaleDelegate>
++#else
++/* older SDKs declare the content scale delegate method as an informal protocol */
++@interface WineContentView : WineBaseView <NSTextInput>
++#endif
+ {
+     CGRect surfaceRect;
+     IOSurface* _ioSurface;
+@@ -844,7 +849,8 @@ - (void) setRetinaMode:(BOOL)mode
+ 
+     - (CALayer*) makeBackingLayer
+     {
+-        CAMetalLayer *layer = [CAMetalLayer layer];
++        /* look up the class at runtime: CAMetalLayer doesn't exist before macOS 10.11 */
++        CAMetalLayer *layer = [NSClassFromString(@"CAMetalLayer") layer];
+         layer.device = _device;
+         layer.framebufferOnly = YES;
+         layer.magnificationFilter = kCAFilterNearest;
+@@ -3688,7 +3694,7 @@ - (instancetype) initWithHwnd:(void*)newHwnd bounds:(CGRect)bounds
+         return nil;
+     }
+ 
+-    offscreen_layer = [[CAMetalLayer alloc] init];
++    offscreen_layer = [[NSClassFromString(@"CAMetalLayer") alloc] init];
+     if (!offscreen_layer)
+     {
+         macdrv_release_metal_device(device);
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 221b5fb71f..d46eb0d587 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -33,6 +33,17 @@
+ #define GetProcessInformation MacGetProcessInformation
+ #define LoadResource MacLoadResource
+ #define Polygon MacPolygon
++#ifndef __LP64__
++/* 32-bit HIToolbox still declares these Carbon Window/Menu Manager functions */
++#define CheckMenuItem MacCheckMenuItem
++#define DeleteMenu MacDeleteMenu
++#define DrawMenuBar MacDrawMenuBar
++#define EnableMenuItem MacEnableMenuItem
++#define GetMenu MacGetMenu
++#define IsWindowVisible MacIsWindowVisible
++#define MoveWindow MacMoveWindow
++#define ShowWindow MacShowWindow
++#endif
+ 
+ #include <Accelerate/Accelerate.h>
+ #include <ApplicationServices/ApplicationServices.h>
+@@ -44,6 +55,16 @@
+ #undef GetProcessInformation
+ #undef LoadResource
+ #undef Polygon
++#ifndef __LP64__
++#undef CheckMenuItem
++#undef DeleteMenu
++#undef DrawMenuBar
++#undef EnableMenuItem
++#undef GetMenu
++#undef IsWindowVisible
++#undef MoveWindow
++#undef ShowWindow
++#endif
+ 
+ #include <pthread.h>
+ #include <stdbool.h>
+-- 
+2.43.0
+

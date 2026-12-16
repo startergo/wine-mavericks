@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:23:56 +0000
+Subject: [PATCH] ntdll: Fix the i386 build on macOS (local dispatcher labels,
+ memory barrier without thread_get_register_pointer_values).
+
+---
+ dlls/ntdll/unix/signal_i386.c | 18 ++++++++++++------
+ dlls/ntdll/unix/virtual.c     | 19 +++++++++----------
+ 2 files changed, 21 insertions(+), 16 deletions(-)
+
+diff --git a/dlls/ntdll/unix/signal_i386.c b/dlls/ntdll/unix/signal_i386.c
+index f99c606ad2..b3efc9dd69 100644
+--- a/dlls/ntdll/unix/signal_i386.c
++++ b/dlls/ntdll/unix/signal_i386.c
+@@ -1916,15 +1916,15 @@ static BOOL handle_syscall_trap( struct thread_data *data, ucontext_t *sigcontex
+ 
+     if ((void *)EIP_sig( sigcontext ) == __wine_syscall_dispatcher)
+     {
+-        extern void __wine_syscall_dispatcher_prolog_end(void);
++        extern const void *__wine_syscall_dispatcher_prolog_end_ptr;
+ 
+-        EIP_sig( sigcontext ) = (ULONG)__wine_syscall_dispatcher_prolog_end;
++        EIP_sig( sigcontext ) = (ULONG)__wine_syscall_dispatcher_prolog_end_ptr;
+     }
+     else if ((void *)EIP_sig( sigcontext ) == __wine_unix_call_dispatcher)
+     {
+-        extern void __wine_unix_call_dispatcher_prolog_end(void);
++        extern const void *__wine_unix_call_dispatcher_prolog_end_ptr;
+ 
+-        EIP_sig( sigcontext ) = (ULONG)__wine_unix_call_dispatcher_prolog_end;
++        EIP_sig( sigcontext ) = (ULONG)__wine_unix_call_dispatcher_prolog_end_ptr;
+         fixup_frame_fpu_state( frame, sigcontext );
+     }
+     else if (siginfo->si_code == 4 /* TRAP_HWBKPT */ &&
+@@ -2566,7 +2566,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    __ASM_CFI(".cfi_adjust_cfa_offset 4\n\t")
+                    "popl 0x04(%ecx)\n\t"           /* frame->eflags */
+                    __ASM_CFI(".cfi_adjust_cfa_offset -4\n\t")
+-                   __ASM_GLOBL(__ASM_NAME("__wine_syscall_dispatcher_prolog_end")) "\n\t"
++                   __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_prolog_end") ":\n\t"
+                    "movl %esp,0x0c(%ecx)\n\t"      /* frame->esp */
+                    __ASM_CFI_CFA_IS_AT1(ecx, 0x0c)
+                    "movw %cs,0x10(%ecx)\n\t"
+@@ -2792,7 +2792,7 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "popl 0x08(%ecx)\n\t"       /* frame->eip */
+                    __ASM_CFI(".cfi_adjust_cfa_offset -4\n\t")
+                    __ASM_CFI_REG_IS_AT1(eip, ecx, 0x08)
+-                   __ASM_GLOBL(__ASM_NAME("__wine_unix_call_dispatcher_prolog_end")) "\n\t"
++                   __ASM_LOCAL_LABEL("__wine_unix_call_dispatcher_prolog_end") ":\n\t"
+                    "leal 0x10(%esp),%edx\n\t"
+                    "movl %edx,0x0c(%ecx)\n\t"  /* frame->esp */
+                    __ASM_CFI_CFA_IS_AT1(ecx, 0x0c)
+@@ -2845,4 +2845,10 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    __ASM_CFI(".cfi_adjust_cfa_offset 4\n\t")
+                    "ret" )
+ 
++/* Mach-O doesn't allow global labels inside .cfi_startproc/.cfi_endproc, so export pointers instead */
++__ASM_GLOBAL_POINTER( __ASM_NAME("__wine_syscall_dispatcher_prolog_end_ptr"),
++                      __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_prolog_end") )
++__ASM_GLOBAL_POINTER( __ASM_NAME("__wine_unix_call_dispatcher_prolog_end_ptr"),
++                      __ASM_LOCAL_LABEL("__wine_unix_call_dispatcher_prolog_end") )
++
+ #endif  /* __i386__ */
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 2782612c78..2248b1f3a1 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -6970,22 +6970,21 @@ NTSTATUS WINAPI NtFlushProcessWriteBuffers(void)
+ 
+     for (i = 0; i < count; i++)
+     {
++#ifdef __i386__
++        /* thread_get_register_pointer_values() is not available for i386;
++         * fetching the thread state forces the same memory barrier */
++        natural_t state[64];
++        mach_msg_type_number_t state_count = ARRAY_SIZE( state );
++
++        thread_get_state( threads[i], MACHINE_THREAD_STATE, (thread_state_t)state, &state_count );
++#else
+         uintptr_t reg_values[128];
+         size_t reg_count = ARRAY_SIZE( reg_values );
+         uintptr_t sp;
+ 
+         /* Request the thread's register pointer values to force the thread to go through a memory barrier */
+-#if MAC_OS_X_VERSION_MIN_REQUIRED < 101100
+-        if (!&thread_get_register_pointer_values)
+-        {
+-            /* macOS < 10.11: fetching the thread state has the same effect */
+-            natural_t state[64];
+-            mach_msg_type_number_t state_count = ARRAY_SIZE( state );
+-            thread_get_state( threads[i], MACHINE_THREAD_STATE, (thread_state_t)state, &state_count );
+-        }
+-        else
+-#endif
+         thread_get_register_pointer_values( threads[i], &sp, &reg_count, reg_values );
++#endif
+         mach_port_deallocate( mach_task_self(), threads[i] );
+     }
+     vm_deallocate( mach_task_self(), (vm_address_t)threads, count * sizeof(threads[0]) );
+-- 
+2.43.0
+

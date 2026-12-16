@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:09:00 +0000
+Subject: [PATCH] winemac.drv: Weak-link Metal so the driver loads on macOS
+ before 10.11.
+
+---
+ dlls/winemac.drv/Makefile.in     | 2 +-
+ dlls/winemac.drv/cocoa_display.m | 6 +++++-
+ dlls/winemac.drv/cocoa_window.m  | 2 ++
+ 3 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
+index 7efe2991ef..95d239bc74 100644
+--- a/dlls/winemac.drv/Makefile.in
++++ b/dlls/winemac.drv/Makefile.in
+@@ -10,7 +10,7 @@ UNIX_LIBS    = \
+ 	-framework Foundation \
+ 	-framework IOKit \
+ 	-framework IOSurface \
+-	-framework Metal \
++	-weak_framework Metal \
+ 	-framework OpenGL \
+ 	-framework QuartzCore \
+ 	-framework Security \
+diff --git a/dlls/winemac.drv/cocoa_display.m b/dlls/winemac.drv/cocoa_display.m
+index bbc47e09ab..533fc4885d 100644
+--- a/dlls/winemac.drv/cocoa_display.m
++++ b/dlls/winemac.drv/cocoa_display.m
+@@ -238,8 +238,12 @@ static int macdrv_get_gpus_from_metal(struct macdrv_gpu** new_gpus, int* count)
+     BOOL hide_integrated = FALSE;
+     int primary_index = 0, i;
+     int gpu_count = 0;
++    NSArray<id<MTLDevice>>* devices;
+ 
+-    NSArray<id<MTLDevice>>* devices = [MTLCopyAllDevices() autorelease];
++    /* Metal is weak-linked: it doesn't exist before macOS 10.11, use IOKit instead */
++    if (!&MTLCopyAllDevices) return -1;
++
++    devices = [MTLCopyAllDevices() autorelease];
+     if (!devices.count)
+         return -1;
+ 
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 3f2150bbae..5921f5dcb0 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3565,6 +3565,8 @@ void macdrv_remove_view_opengl_context(WineContentView *view, WineOpenGLContext
+ {
+ @autoreleasepool
+ {
++    /* Metal is weak-linked: it doesn't exist before macOS 10.11 */
++    if (!&MTLCreateSystemDefaultDevice) return nil;
+     return MTLCreateSystemDefaultDevice();
+ }
+ }
+-- 
+2.43.0
+
