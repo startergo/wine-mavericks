@@ -15,9 +15,11 @@ on:
 permissions:
   contents: write
 
+# Queue runs instead of cancelling them, so a push never kills a toolchain build halfway.
+# GitHub keeps only the newest queued run per branch.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   WINE_REF: ${{ inputs.wine_ref || 'wine-11.23' }}
@@ -40,9 +42,9 @@ jobs:
             libxml2-dev libssl-dev liblzma-dev libbz2-dev zlib1g-dev uuid-dev \
             gcc mingw-w64 flex bison gettext autoconf automake perl pkg-config
 
-      - name: Cache osxcross toolchain
+      - name: Restore osxcross toolchain
         id: osxcross-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/osxcross/target
           key: osxcross-${{ env.OSXCROSS_REV }}-sdk${{ env.SDK_VERSION }}-${{ hashFiles('scripts/setup-osxcross.sh') }}
@@ -51,6 +53,15 @@ jobs:
         if: steps.osxcross-cache.outputs.cache-hit != 'true'
         run: ./scripts/setup-osxcross.sh
 
+      # Save right away: the Wine step is expected to fail for now, and a plain
+      # actions/cache would then skip saving the toolchain.
+      - name: Save osxcross toolchain
+        if: steps.osxcross-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/osxcross/target
+          key: ${{ steps.osxcross-cache.outputs.cache-primary-key }}
+
       - name: Check toolchain targets i386
         run: |
           export PATH="$HOME/osxcross/target/bin:$PATH"
@@ -58,14 +69,22 @@ jobs:
           $HOST-clang -mmacosx-version-min=10.9 /tmp/t.c -o /tmp/t
           file /tmp/t
 
-      - name: Cache dependencies
-        uses: actions/cache@v4
+      - name: Restore dependencies
+        id: deps-cache
+        uses: actions/cache/restore@v4
         with:
           path: build/deps
-          key: deps-${{ env.OSXCROSS_REV }}-${{ hashFiles('scripts/build-deps.sh') }}
+          key: deps-${{ env.OSXCROSS_REV }}-${{ hashFiles('scripts/build-deps.sh', 'scripts/setup-osxcross.sh') }}
 
       - name: Build dependencies
         run: ./scripts/build-deps.sh
+
+      - name: Save dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/deps
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
       - name: Build Wine
         run: ./scripts/build-wine.sh
