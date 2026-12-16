@@ -60,6 +60,15 @@ endlog
 log "Configure i386-apple-darwin"
 export PATH="$OSXCROSS_DIR/target/bin:$PATH"
 export MACOSX_DEPLOYMENT_TARGET=10.9
+# winebuild runs "$HOST-as" without -arch (for Unix import libs), and osxcross's as then
+# picks an unknown target triple. Wrap it so it always assembles for i386.
+mkdir -p "$BUILD_DIR/bin"
+cat > "$BUILD_DIR/bin/$HOST-as" <<WRAP
+#!/bin/sh
+exec "$OSXCROSS_DIR/target/bin/$HOST-as" -arch i386 "\$@"
+WRAP
+chmod +x "$BUILD_DIR/bin/$HOST-as"
+export PATH="$BUILD_DIR/bin:$PATH"
 # Keep configure away from the Linux host's libraries.
 export PKG_CONFIG_LIBDIR="$DEPS_PREFIX/lib/pkgconfig"
 export PKG_CONFIG_PATH=
