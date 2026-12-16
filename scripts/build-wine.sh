@@ -62,6 +62,8 @@ export MACOSX_DEPLOYMENT_TARGET=10.9
 # Keep configure away from the Linux host's libraries.
 export PKG_CONFIG_LIBDIR="$DEPS_PREFIX/lib/pkgconfig"
 export PKG_CONFIG_PATH=
+# osxcross's $HOST-pkg-config wrapper ignores PKG_CONFIG_LIBDIR unless told otherwise.
+export OSXCROSS_PKG_CONFIG_USE_NATIVE_VARIABLES=1
 mkdir -p "$OBJ"
 cd "$OBJ"
 "$SRC/configure" \
@@ -88,6 +90,8 @@ cd "$OBJ"
   --without-dbus \
   --without-udev \
   --without-unwind \
+  FREETYPE_CFLAGS="-I$DEPS_PREFIX/include/freetype2" \
+  FREETYPE_LIBS="-L$DEPS_PREFIX/lib -lfreetype" \
   CC="$HOST-clang" \
   OBJC="$HOST-clang" \
   CFLAGS="-O2 -g0 -mmacosx-version-min=10.9 -I$DEPS_PREFIX/include" \
