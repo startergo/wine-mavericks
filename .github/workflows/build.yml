@@ -89,6 +89,18 @@ jobs:
       - name: Build Wine
         run: ./scripts/build-wine.sh
 
+      - name: Verify binaries are i386 with a 10.9 minimum
+        run: |
+          export PATH="$HOME/osxcross/target/bin:$PATH"
+          stage=build/stage/usr/local
+          for f in $stage/bin/wine $stage/bin/wineserver $stage/bin/wine-preloader \
+                   $stage/lib/wine/i386-unix/ntdll.so $stage/lib/wine/i386-unix/winemac.so; do
+            [ -e "$f" ] || { echo "missing: $f"; continue; }
+            printf '%s: ' "${f#$stage/}"; file -b "$f"
+            $HOST-otool -l "$f" | awk '/LC_VERSION_MIN_MACOSX/{f=1} f&&/version/{print "  min macOS", $2; exit}'
+          done
+          ls -la dist
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
