@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Build Wine as a 32-bit (i386) macOS host build for OS X 10.9 Mavericks.
+# Steps: fetch source -> apply patches/ -> native tools build -> i386-apple-darwin cross build -> package.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+: "${WINE_REPO:=https://github.com/wine-mirror/wine}"
+: "${WINE_REF:=wine-11.23}"
+: "${OSXCROSS_DIR:=$HOME/osxcross}"
+: "${HOST:=i386-apple-darwin17}"
+: "${BUILD_DIR:=$ROOT/build}"
+: "${DEPS_PREFIX:=$BUILD_DIR/deps}"
+: "${JOBS:=$(nproc)}"
+: "${EXTRA_CONFIGURE_ARGS:=}"
+
+SRC="$BUILD_DIR/wine"
+TOOLS="$BUILD_DIR/wine-tools"
+OBJ="$BUILD_DIR/wine-i386"
+STAGE="$BUILD_DIR/stage"
+DIST="$ROOT/dist"
+mkdir -p "$BUILD_DIR" "$DIST"
+
+log() { echo "::group::$*" 2>/dev/null || true; }
+endlog() { echo "::endgroup::" 2>/dev/null || true; }
+
+# 1. Source
+log "Fetch $WINE_REF"
+if [ ! -d "$SRC/.git" ]; then
+  git clone --depth 1 --branch "$WINE_REF" "$WINE_REPO" "$SRC"
+fi
+git -C "$SRC" reset -q --hard && git -C "$SRC" clean -qfdx
+endlog
+
+# 2. Patches (applied in name order; see patches/README.md)
+log "Apply patches"
+shopt -s nullglob
+patches=("$ROOT"/patches/*.patch)
+for p in "${patches[@]}"; do
+  echo "applying $(basename "$p")"
+  git -C "$SRC" apply --index --whitespace=nowarn "$p"
+done
+if [ ${#patches[@]} -gt 0 ]; then
+  ( cd "$SRC" && tools/make_requests && tools/make_specfiles && tools/make_makefiles && autoreconf -fi )
+fi
+endlog
+
+# 3. Native build tools (winebuild, widl, wrc, ... must match the source version)
+log "Native tools"
+mkdir -p "$TOOLS"
+( cd "$TOOLS" && "$SRC/configure" --enable-win64 --without-x --without-freetype --without-mingw \
+    --disable-tests >config.out 2>&1 || { tail -50 config.out; exit 1; } )
+make -C "$TOOLS" -j"$JOBS" __tools__
+endlog
+
+# 4. i386-apple-darwin cross build
+log "Configure i386-apple-darwin"
+export PATH="$OSXCROSS_DIR/target/bin:$PATH"
+export MACOSX_DEPLOYMENT_TARGET=10.9
+# Keep configure away from the Linux host's libraries.
+export PKG_CONFIG_LIBDIR="$DEPS_PREFIX/lib/pkgconfig"
+export PKG_CONFIG_PATH=
+mkdir -p "$OBJ"
+cd "$OBJ"
+"$SRC/configure" \
+  --host="$HOST" \
+  --prefix=/usr/local \
+  --with-wine-tools="$TOOLS" \
+  --enable-archs=i386 \
+  --disable-tests \
+  --with-mingw \
+  --with-opengl \
+  --with-coreaudio \
+  --without-vulkan \
+  --without-x \
+  --without-gstreamer \
+  --without-sdl \
+  --without-gnutls \
+  --without-cups \
+  --without-krb5 \
+  --without-inotify \
+  --without-pcap \
+  --without-usb \
+  --without-v4l2 \
+  --without-pulse \
+  --without-dbus \
+  --without-udev \
+  --without-unwind \
+  CC="$HOST-clang" \
+  OBJC="$HOST-clang" \
+  CFLAGS="-O2 -g0 -mmacosx-version-min=10.9 -I$DEPS_PREFIX/include" \
+  OBJCFLAGS="-O2 -g0 -mmacosx-version-min=10.9" \
+  LDFLAGS="-mmacosx-version-min=10.9 -L$DEPS_PREFIX/lib -Wl,-headerpad_max_install_names" \
+  $EXTRA_CONFIGURE_ARGS
+endlog
+
+log "Build"
+make -j"$JOBS"
+endlog
+
+# 5. Package
+log "Package"
+rm -rf "$STAGE"
+make install DESTDIR="$STAGE"
+cp -a "$DEPS_PREFIX"/lib/*.dylib "$STAGE/usr/local/lib/" 2>/dev/null || true
+version="$(cd "$SRC" && git describe --tags 2>/dev/null || echo "$WINE_REF")"
+name="${version}-mavericks-i386"
+tar -C "$STAGE/usr/local" -cJf "$DIST/$name.tar.xz" .
+( cd "$DIST" && sha256sum "$name.tar.xz" > "$name.tar.xz.sha256" )
+echo "built $DIST/$name.tar.xz"
+endlog

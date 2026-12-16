@@ -1,0 +1,93 @@
+name: Build Wine for Mavericks (i386)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      wine_ref:
+        description: Wine tag or branch to build
+        default: wine-11.23
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WINE_REF: ${{ inputs.wine_ref || 'wine-11.23' }}
+  OSXCROSS_REV: b33c43447090a204d16faa54b0cbeccd063b8c5c
+  SDK_VERSION: '10.13'
+  HOST: i386-apple-darwin17
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            clang llvm lld cmake make patch cpio xz-utils python3 \
+            libxml2-dev libssl-dev liblzma-dev libbz2-dev zlib1g-dev uuid-dev \
+            gcc mingw-w64 flex bison gettext autoconf automake perl pkg-config
+
+      - name: Cache osxcross toolchain
+        id: osxcross-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/osxcross/target
+          key: osxcross-${{ env.OSXCROSS_REV }}-sdk${{ env.SDK_VERSION }}-${{ hashFiles('scripts/setup-osxcross.sh') }}
+
+      - name: Build osxcross (clang + ld64, MacOSX10.13.sdk)
+        if: steps.osxcross-cache.outputs.cache-hit != 'true'
+        run: ./scripts/setup-osxcross.sh
+
+      - name: Check toolchain targets i386
+        run: |
+          export PATH="$HOME/osxcross/target/bin:$PATH"
+          echo 'int main(void){return 0;}' > /tmp/t.c
+          $HOST-clang -mmacosx-version-min=10.9 /tmp/t.c -o /tmp/t
+          file /tmp/t
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/deps
+          key: deps-${{ env.OSXCROSS_REV }}-${{ hashFiles('scripts/build-deps.sh') }}
+
+      - name: Build dependencies
+        run: ./scripts/build-deps.sh
+
+      - name: Build Wine
+        run: ./scripts/build-wine.sh
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: |
+            build/wine-i386/config.log
+            build/wine-tools/config.out
+          if-no-files-found: ignore
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: wine-mavericks-i386
+          path: dist/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "Wine $WINE_REF, 32-bit macOS host build for OS X 10.9."
