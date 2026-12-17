@@ -56,6 +56,9 @@ make -C "$TOOLS" -j"$JOBS" tools/all tools/widl/all tools/winebuild/all tools/wi
 endlog
 
 # 4. i386-apple-darwin cross build
+# FreeType ships in lib/ next to lib/wine; win32u.so and dwrite.so (in lib/wine/i386-unix) dlopen()
+# it by name, so point the SONAME at that spot relative to the caller instead of a bare name.
+# -Wunguarded-availability lists any AppKit/Metal call newer than 10.9 that has no runtime check.
 # --without-opengl only turns off EGL in Wine 11.x; the Mac driver still builds CGL OpenGL.
 log "Configure i386-apple-darwin"
 export PATH="$OSXCROSS_DIR/target/bin:$PATH"
@@ -102,10 +105,11 @@ cd "$OBJ"
   --without-unwind \
   FREETYPE_CFLAGS="-I$DEPS_PREFIX/include/freetype2" \
   FREETYPE_LIBS="-L$DEPS_PREFIX/lib -lfreetype" \
+  ac_cv_lib_soname_freetype="@loader_path/../../libfreetype.6.dylib" \
   CC="$HOST-clang" \
   OBJC="$HOST-clang" \
   CFLAGS="-O2 -g0 -mmacosx-version-min=10.9 -I$DEPS_PREFIX/include" \
-  OBJCFLAGS="-O2 -g0 -mmacosx-version-min=10.9" \
+  OBJCFLAGS="-O2 -g0 -mmacosx-version-min=10.9 -Wunguarded-availability" \
   LDFLAGS="-mmacosx-version-min=10.9 -L$DEPS_PREFIX/lib -Wl,-headerpad_max_install_names" \
   $EXTRA_CONFIGURE_ARGS
 endlog
