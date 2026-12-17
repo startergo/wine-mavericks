@@ -11,6 +11,10 @@ on:
         description: Wine tag or branch to build
         default: wine-11.23
         required: true
+      release:
+        description: Publish the package as a GitHub release
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -117,8 +121,21 @@ jobs:
           name: wine-mavericks-i386
           path: dist/*
 
+      # Tag pushes (v*) release under that tag. Manual runs release by default under a
+      # new tag made from the Wine version and run number; runs from a branch other than
+      # main are marked as pre-releases.
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "Wine $WINE_REF, 32-bit macOS host build for OS X 10.9."
+        run: |
+          notes="Wine $WINE_REF, 32-bit macOS host build for OS X 10.9. Built from ${GITHUB_SHA::7}."
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "$notes"
+          else
+            tag="${WINE_REF}-mavericks-r${GITHUB_RUN_NUMBER}"
+            extra=()
+            [ "$GITHUB_REF_NAME" = main ] || extra=(--prerelease)
+            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" \
+              --notes "$notes Manual run from $GITHUB_REF_NAME." "${extra[@]}"
+          fi
