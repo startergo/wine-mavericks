@@ -18,6 +18,8 @@ It runs on an Ubuntu GitHub runner and cross-compiles:
    `-mmacosx-version-min=10.9`, Vulkan off (no Metal on 10.9); OpenGL comes from the Mac driver's CGL path (`--without-opengl` only disables EGL), and packages `dist/*.tar.xz`.
 
 Every push builds and uploads the package as a workflow artifact. Pushing a `v*` tag also publishes a release.
+A manual run publishes one too (tag `<wine_ref>-mavericks-r<run number>`), unless you untick **release**;
+manual runs from a branch other than `main` are published as pre-releases.
 Run it by hand from **Actions → Build Wine for Mavericks (i386) → Run workflow**, with any Wine tag.
 
 ## Running it locally
