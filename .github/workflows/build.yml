@@ -136,6 +136,11 @@ jobs:
             tag="${WINE_REF}-mavericks-r${GITHUB_RUN_NUMBER}"
             extra=()
             [ "$GITHUB_REF" = refs/heads/main ] || extra=(--prerelease)
-            gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" \
-              --notes "$notes Manual run from $GITHUB_REF_NAME." "${extra[@]}"
+            # A re-run keeps the run number: replace the assets of the release it made before.
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" dist/* --clobber
+            else
+              gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" \
+                --notes "$notes Manual run from $GITHUB_REF_NAME." "${extra[@]}"
+            fi
           fi
