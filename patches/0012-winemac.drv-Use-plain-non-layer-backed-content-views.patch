@@ -1,26 +1,53 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: startergo <startergo@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 05:50:40 +0100
-Subject: [PATCH] winemac.drv: Use plain (non-layer-backed) content views
+Subject: [PATCH 12/12] winemac.drv: Use plain (non-layer-backed) content views
  before macOS 10.12.
 
 On 10.9 AppKit never calls -updateLayer for a layer-backed content view,
 because the window frame view isn't layer-backed, so windows stayed blank,
 and an NSOpenGLContext attached to a layer-backed view never reaches the
 screen, so OpenGL and Direct3D output was invisible. Keep the views plain
-there and draw the window surface in -drawRect:.
+there and draw a CGImage copy of the window surface in -drawRect:, sized
+in points so Retina mode draws at the right size.
 ---
- dlls/winemac.drv/cocoa_window.m | 65 +++++++++++++++++++++++++++++++--
- 1 file changed, 61 insertions(+), 4 deletions(-)
+ dlls/winemac.drv/cocoa_window.m | 94 +++++++++++++++++++++++++++++++--
+ 1 file changed, 90 insertions(+), 4 deletions(-)
 
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 4df261c..c21fb61 100644
+index 96a4e09..a4aafd5 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -395,6 +395,17 @@ static CGImageRef create_image_from_io_surface(IOSurfaceRef surface, BOOL alpha)
- }
+@@ -369,6 +369,43 @@ - (NSFocusRingType) focusRingType
+ @end
  
  
++static CGImageRef create_image_from_io_surface(IOSurfaceRef surface, BOOL alpha)
++{
++    size_t width = IOSurfaceGetWidth(surface), height = IOSurfaceGetHeight(surface);
++    size_t stride = IOSurfaceGetBytesPerRow(surface);
++    CGColorSpaceRef colorspace;
++    CGDataProviderRef provider;
++    CFDataRef data;
++    CGImageRef image;
++
++    IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
++    data = CFDataCreate(NULL, IOSurfaceGetBaseAddress(surface), stride * height);
++    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
++    if (!data) return NULL;
++
++    provider = CGDataProviderCreateWithCFData(data);
++    CFRelease(data);
++    colorspace = CGColorSpaceCreateDeviceRGB();
++    image = CGImageCreate(width, height, 8, 32, stride, colorspace,
++                          kCGBitmapByteOrder32Little | (alpha ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaNoneSkipFirst),
++                          provider, NULL, false, kCGRenderingIntentDefault);
++    CGColorSpaceRelease(colorspace);
++    CGDataProviderRelease(provider);
++    return image;
++}
++
++
 +/* Before macOS 10.12 (no IOSurface class), a layer-backed content view doesn't work:
 +   AppKit never calls -updateLayer for it, because the window frame view isn't layer-backed,
 +   and an NSOpenGLContext attached to a layer-backed view never reaches the screen.
@@ -35,7 +62,7 @@ index 4df261c..c21fb61 100644
  @implementation WineContentView
  
  @synthesize everHadGLContext = _everHadGLContext;
-@@ -404,9 +415,12 @@ - (instancetype) initWithFrame:(NSRect)frame
+@@ -378,9 +415,12 @@ - (instancetype) initWithFrame:(NSRect)frame
          self = [super initWithFrame:frame];
          if (self)
          {
@@ -51,7 +78,7 @@ index 4df261c..c21fb61 100644
              [self setAutoresizesSubviews:NO];
          }
          return self;
-@@ -429,7 +443,50 @@ - (BOOL) isFlipped
+@@ -403,7 +443,53 @@ - (BOOL) isFlipped
  
      - (BOOL) wantsUpdateLayer
      {
@@ -66,6 +93,7 @@ index 4df261c..c21fb61 100644
 +        CGContextRef context;
 +        CGImageRef image;
 +        CGRect imageRect;
++        CGFloat scale;
 +
 +        if (!use_classic_drawing() || !_ioSurface || [window contentView] != self || window.closing)
 +            return;
@@ -79,8 +107,10 @@ index 4df261c..c21fb61 100644
 +        image = create_image_from_io_surface((IOSurfaceRef)_ioSurface, window.usePerPixelAlpha || _hasShape);
 +        if (!image) return;
 +
++        /* surfaceRect is in points; in Retina mode the surface has two pixels per point */
++        scale = retina_on ? 2.0 : 1.0;
 +        imageRect = CGRectMake(surfaceRect.origin.x, surfaceRect.origin.y,
-+                               CGImageGetWidth(image), CGImageGetHeight(image));
++                               CGImageGetWidth(image) / scale, CGImageGetHeight(image) / scale);
 +        CGContextSaveGState(context);
 +        CGContextClipToRect(context, NSRectToCGRect(rect));
 +        CGContextSetBlendMode(context, kCGBlendModeCopy);
@@ -104,5 +134,5 @@ index 4df261c..c21fb61 100644
  
      - (void) updateLayer
 -- 
-2.54.0
+2.43.0
 
