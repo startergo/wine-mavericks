@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 21:36:20 +0000
+Subject: [PATCH] winemac.drv: Don't attach GL contexts to views in hidden
+ windows before macOS 10.12.
+
+ddraw creates a full-screen "Hidden D3D Window" that is never shown, and
+wined3d renders to it while probing the device. The window has a window
+number even though it was never ordered in, so the context was attached to
+its view at once, and on 10.9 the GL surface then showed on screen: black
+flashes over 3DMark2001's splash screen, one per capability check.
+
+On systems that use plain content views, keep such contexts pending until
+the window is visible; -viewWillDraw attaches them on the first draw of the
+visible window.
+---
+ dlls/winemac.drv/cocoa_window.m | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index a55f23b..44b0f75 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -543,6 +543,10 @@ - (void) viewWillDraw
+     {
+         [super viewWillDraw];
+ 
++        /* see -addGLContext: keep contexts pending while the window is hidden */
++        if (use_classic_drawing() && ![[self window] isVisible])
++            return;
++
+         for (WineOpenGLContext* context in pendingGlContexts)
+         {
+             context.needsUpdate = TRUE;
+@@ -560,7 +564,13 @@ - (void) addGLContext:(WineOpenGLContext*)context
+         if (!pendingGlContexts)
+             pendingGlContexts = [[NSMutableArray alloc] init];
+ 
+-        if ([[self window] windowNumber] > 0 && !NSIsEmptyRect([self visibleRect]))
++        /* A window that was never shown still has a window number. Before 10.12 an
++           NSOpenGLContext attached to a view in such a window puts its surface on screen
++           anyway, so a hidden window (like ddraw's "Hidden D3D Window") flashes its GL
++           output. There, wait until the window is actually visible; -viewWillDraw
++           attaches the pending contexts when it is first drawn. */
++        if ((use_classic_drawing() ? [[self window] isVisible] : [[self window] windowNumber] > 0) &&
++            !NSIsEmptyRect([self visibleRect]))
+         {
+             [glContexts addObject:context];
+             context.needsUpdate = TRUE;
+-- 
+2.43.0
+
