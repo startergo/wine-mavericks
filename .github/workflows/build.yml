@@ -130,12 +130,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="Wine $WINE_REF, 32-bit macOS host build for OS X 10.9. Built from ${GITHUB_SHA::7}."
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
             gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "$notes"
           else
             tag="${WINE_REF}-mavericks-r${GITHUB_RUN_NUMBER}"
             extra=()
-            [ "$GITHUB_REF_NAME" = main ] || extra=(--prerelease)
+            [ "$GITHUB_REF" = refs/heads/main ] || extra=(--prerelease)
             gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" \
               --notes "$notes Manual run from $GITHUB_REF_NAME." "${extra[@]}"
           fi
