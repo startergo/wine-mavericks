@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 02:40:22 +0100
+Subject: [PATCH 09/10] ntdll: Skip preload ranges that lie entirely below 64k.
+
+The i386 macOS preloader reserves the first page as its own range. Wine
+11.x subtracts the low 64k from every range, so that entry's size wrapped
+around and failed the granularity assert in set_mem_area_state().
+---
+ dlls/ntdll/unix/virtual.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 2248b1f..9fd1238 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3509,6 +3509,8 @@ void virtual_init(void)
+         size_t size = preload_info[i].size;
+ 
+         dos_space_start = min( dos_space_start, addr );
++        /* the i386 macOS preloader reserves the first page separately */
++        if ((char *)addr + size <= (char *)low_64k) continue;
+         if (addr < low_64k)
+         {
+             size -= (char *)low_64k - (char *)addr;
+-- 
+2.54.0
+

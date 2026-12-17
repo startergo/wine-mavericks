@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 02:40:22 +0100
+Subject: [PATCH 10/10] winemac.drv: Guard AppKit calls that don't exist on
+ macOS 10.9.
+
++[NSWindow setAllowsAutomaticWindowTabbing:] is 10.12+ and
+-[NSGraphicsContext CGContext] is 10.10+. The first one raised an
+unrecognized-selector exception at startup of every GUI program.
+---
+ dlls/winemac.drv/cocoa_app.m    | 4 +++-
+ dlls/winemac.drv/cocoa_window.m | 8 +++++++-
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index ed2af10..da5b8bd 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -135,7 +135,9 @@ + (void) initialize
+ 
+             [[NSUserDefaults standardUserDefaults] registerDefaults:defaults];
+ 
+-            [NSWindow setAllowsAutomaticWindowTabbing:NO];
++            /* window tabbing only exists on macOS 10.12 and later */
++            if ([NSWindow respondsToSelector:@selector(setAllowsAutomaticWindowTabbing:)])
++                [NSWindow setAllowsAutomaticWindowTabbing:NO];
+         }
+     }
+ 
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 0ca7e2e..96a4e09 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -2163,7 +2163,13 @@ - (void) grabDockIconSnapshotFromWindow:(WineWindow*)window force:(BOOL)force
+         NSImage* dockIcon = [[[NSImage alloc] initWithSize:NSMakeSize(256, 256)] autorelease];
+         [dockIcon lockFocus];
+ 
+-        CGContextRef cgcontext = [[NSGraphicsContext currentContext] CGContext];
++        NSGraphicsContext* nscontext = [NSGraphicsContext currentContext];
++        CGContextRef cgcontext;
++        /* -[NSGraphicsContext CGContext] only exists on macOS 10.10 and later */
++        if ([nscontext respondsToSelector:@selector(CGContext)])
++            cgcontext = [nscontext CGContext];
++        else
++            cgcontext = (CGContextRef)[nscontext graphicsPort];
+ 
+         CGRect rect = CGRectMake(8, 8, 240, 240);
+         size_t width = CGImageGetWidth(windowImage);
+-- 
+2.54.0
+

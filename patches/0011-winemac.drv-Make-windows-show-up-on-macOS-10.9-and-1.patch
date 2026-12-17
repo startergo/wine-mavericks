@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 03:42:10 +0100
+Subject: [PATCH 11/12] winemac.drv: Make windows show up on macOS 10.9 and
+ 10.10.
+
+CGDirectDisplayCopyCurrentMetalDevice() is weak-linked and NULL before
+10.11; calling it faulted inside the display enumeration and stalled the
+desktop process.
+---
+ dlls/winemac.drv/cocoa_display.m | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/dlls/winemac.drv/cocoa_display.m b/dlls/winemac.drv/cocoa_display.m
+index 8689b60..6d0f114 100644
+--- a/dlls/winemac.drv/cocoa_display.m
++++ b/dlls/winemac.drv/cocoa_display.m
+@@ -315,6 +315,9 @@ static int macdrv_get_gpu_info_from_display_id_using_metal(struct macdrv_gpu* gp
+ {
+     id<MTLDevice> device;
+ 
++    /* CGDirectDisplayCopyCurrentMetalDevice is weak-linked: it doesn't exist before macOS 10.11 */
++    if (!&CGDirectDisplayCopyCurrentMetalDevice) return -1;
++
+     device = [CGDirectDisplayCopyCurrentMetalDevice(display_id) autorelease];
+     if (device)
+         return macdrv_get_gpu_info_from_registry_id(gpu, device.registryID);
+-- 
+2.43.0
+
