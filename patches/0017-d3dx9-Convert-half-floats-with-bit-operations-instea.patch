@@ -9,7 +9,7 @@ Subject: [PATCH] d3dx9: Convert half floats with bit operations instead of
  1 file changed, 12 insertions(+), 8 deletions(-)
 
 diff --git a/dlls/d3dx9_36/d3dx_helpers.c b/dlls/d3dx9_36/d3dx_helpers.c
-index c70dc3d..2411cfe 100644
+index c70dc3d..ffbc943 100644
 --- a/dlls/d3dx9_36/d3dx_helpers.c
 +++ b/dlls/d3dx9_36/d3dx_helpers.c
 @@ -2043,20 +2043,24 @@ unsigned short float_32_to_16(const float in)
@@ -20,7 +20,7 @@ index c70dc3d..2411cfe 100644
 -    const unsigned short e = (in & 0x7C00) >> 10;
 -    const unsigned short m = in & 0x3FF;
 -    const float sgn = (s ? -1.0f : 1.0f);
-+    const unsigned int s = (in & 0x8000) << 16;
++    const unsigned int s = (unsigned int)(in & 0x8000) << 16;
 +    const unsigned int e = (in & 0x7c00) >> 10;
 +    const unsigned int m = in & 0x3ff;
 +    union { float f; unsigned int u; } ret;
