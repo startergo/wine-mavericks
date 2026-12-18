@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 07:01:49 +0000
+Subject: [PATCH] d3dcompiler: Accept the shader text that D3DDisassemble
+ produces.
+
+D3DDisassemble (vkd3d-shader) prints float constants in exponent form,
+writes ps_2_x/vs_2_x shaders as ps_2_1/vs_2_1, and declares the ps_3_0
+vPos and vFace registers with dcl. The assembler rejected all three, so
+applications that disassemble a shader and assemble the text again fail
+with D3DXERR_INVALIDDATA. 3DMark06 does this in its HDR/SM3.0 tests.
+
+Accept exponents in immediate values, the ps_2_1/vs_2_1 version names,
+and dcl vPos/vFace in ps_3_0, writing the matching DCL instructions.
+---
+ dlls/d3dcompiler_43/asmshader.l           |  8 ++--
+ dlls/d3dcompiler_43/asmshader.y           | 46 +++++++++++++++++++++++
+ dlls/d3dcompiler_43/bytecodewriter.c      | 22 +++++++++++
+ dlls/d3dcompiler_43/d3dcompiler_private.h |  5 ++-
+ 4 files changed, 75 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/d3dcompiler_43/asmshader.l b/dlls/d3dcompiler_43/asmshader.l
+index 8171855..b647d48 100644
+--- a/dlls/d3dcompiler_43/asmshader.l
++++ b/dlls/d3dcompiler_43/asmshader.l
+@@ -96,7 +96,7 @@ NEWLINE                 (\n)|(\r\n)
+ 
+ COMMA                   ","
+ 
+-IMMVAL                  (([0-9]+\.?)|([0-9]*\.[0-9]+))(f)?
++IMMVAL                  (([0-9]+\.?)|([0-9]*\.[0-9]+))([eE][-+]?[0-9]+)?(f)?
+ 
+ ANY                     (.)
+ 
+@@ -258,7 +258,7 @@ vs\.1\.0|vs_1_0         {return VER_VS10;       }
+ vs\.1\.1|vs_1_1         {return VER_VS11;       }
+ 
+ vs\.2\.0|vs_2_0         {return VER_VS20;       }
+-vs\.2\.x|vs_2_x         {return VER_VS2X;       }
++vs\.2\.x|vs_2_x|vs_2_1       {return VER_VS2X;       }
+ vs\.3\.0|vs_3_0         {return VER_VS30;       }
+ 
+ ps\.1\.0|ps_1_0         {return VER_PS10;       }
+@@ -268,7 +268,7 @@ ps\.1\.3|ps_1_3         {return VER_PS13;       }
+ ps\.1\.4|ps_1_4         {return VER_PS14;       }
+ 
+ ps\.2\.0|ps_2_0         {return VER_PS20;       }
+-ps\.2\.x|ps_2_x         {return VER_PS2X;       }
++ps\.2\.x|ps_2_x|ps_2_1       {return VER_PS2X;       }
+ ps\.3\.0|ps_3_0         {return VER_PS30;       }
+ 
+ {DOT}                   {return yytext[0];      }
+@@ -315,7 +315,7 @@ ps\.3\.0|ps_3_0         {return VER_PS30;       }
+ 
+ {IMMVAL}                {
+                             asmshader_lval.immval.val = atof(yytext);
+-                            asmshader_lval.immval.integer = ((strstr(yytext, ".") == NULL) && (strstr(yytext, "f") == NULL));
++                            asmshader_lval.immval.integer = !strpbrk(yytext, ".eEf");
+                             return IMMVAL;
+                         }
+ true                    {
+diff --git a/dlls/d3dcompiler_43/asmshader.y b/dlls/d3dcompiler_43/asmshader.y
+index 8c99564..cbc68fc 100644
+--- a/dlls/d3dcompiler_43/asmshader.y
++++ b/dlls/d3dcompiler_43/asmshader.y
+@@ -42,6 +42,32 @@ static void asmshader_error(char const *s) {
+     set_parse_status(&asm_ctx.status, PARSE_ERR);
+ }
+ 
++/* Declarations of the ps_3_0 vPos and vFace registers. regnum is 0 for vPos and 1 for vFace. */
++static void asmparser_dcl_misc(struct asm_parser *ctx, unsigned int regnum, uint32_t mod, uint32_t shift,
++        uint32_t writemask)
++{
++    if (!ctx->shader)
++        return;
++    if (ctx->shader->type != ST_PIXEL || ctx->shader->major_version != 3)
++    {
++        asmparser_message(ctx, "Line %u: Declaration of %s is only supported in PS 3.0\n",
++                          ctx->line_no, regnum ? "vFace" : "vPos");
++        set_parse_status(&ctx->status, PARSE_ERR);
++        return;
++    }
++    if (mod || shift)
++    {
++        asmparser_message(ctx, "Line %u: Modifiers are not allowed in a %s declaration\n",
++                          ctx->line_no, regnum ? "vFace" : "vPos");
++        set_parse_status(&ctx->status, PARSE_ERR);
++        return;
++    }
++    if (regnum)
++        ctx->shader->vFace = writemask;
++    else
++        ctx->shader->vPos = writemask;
++}
++
+ static void set_rel_reg(struct shader_reg *reg, struct rel_reg *rel) {
+     /* We can have an additional offset without true relative addressing
+      * ex. c2[ 4 ] */
+@@ -300,6 +326,7 @@ int asmshader_lex(void);
+ %type <comptype> comp
+ %type <declaration> dclusage
+ %type <reg> dcl_inputreg
++%type <regnum> dcl_miscreg
+ %type <samplertype> sampdcl
+ %type <rel_reg> rel_reg
+ %type <reg> predicate
+@@ -676,6 +703,16 @@ instruction:          INSTR_ADD omods dreg ',' sregs
+                                 reg.writemask = $4;
+                                 asm_ctx.funcs->dcl_input(&asm_ctx, 0, 0, $2.mod, &reg);
+                             }
++                    | INSTR_DCL omods dcl_miscreg
++                            {
++                                TRACE("Misc reg declaration\n");
++                                asmparser_dcl_misc(&asm_ctx, $3, $2.mod, $2.shift, BWRITERSP_WRITEMASK_ALL);
++                            }
++                    | INSTR_DCL omods dcl_miscreg writemask
++                            {
++                                TRACE("Misc reg declaration\n");
++                                asmparser_dcl_misc(&asm_ctx, $3, $2.mod, $2.shift, $4);
++                            }
+                     | INSTR_DCL sampdcl omods REG_SAMPLER
+                             {
+                                 TRACE("Sampler declared\n");
+@@ -1661,6 +1698,15 @@ dcl_inputreg:         REG_INPUT
+                             $$.regnum = $1; $$.type = BWRITERSPR_TEXTURE;
+                         }
+ 
++dcl_miscreg:          REG_VPOS
++                        {
++                            $$ = 0;
++                        }
++                    | REG_VFACE
++                        {
++                            $$ = 1;
++                        }
++
+ sampdcl:              SAMPTYPE_1D
+                         {
+                             $$ = BWRITERSTT_1D;
+diff --git a/dlls/d3dcompiler_43/bytecodewriter.c b/dlls/d3dcompiler_43/bytecodewriter.c
+index 41de99c..9d254ac 100644
+--- a/dlls/d3dcompiler_43/bytecodewriter.c
++++ b/dlls/d3dcompiler_43/bytecodewriter.c
+@@ -2208,8 +2208,30 @@ static const struct bytecode_backend ps_2_x_backend = {
+     ps_2_x_handlers
+ };
+ 
++static void write_misc_declarations(struct bc_writer *writer, const struct bwriter_shader *shader,
++        struct bytecode_buffer *buffer)
++{
++    struct declaration decls[2];
++    unsigned int num = 0;
++
++    memset(decls, 0, sizeof(decls));
++    if (shader->vPos)
++    {
++        decls[num].regnum = 0;
++        decls[num++].writemask = shader->vPos;
++    }
++    if (shader->vFace)
++    {
++        decls[num].regnum = 1;
++        decls[num++].writemask = shader->vFace;
++    }
++    write_declarations(writer, buffer, decls, num, BWRITERSPR_MISCTYPE);
++}
++
+ static void sm_3_header(struct bc_writer *This, const struct bwriter_shader *shader, struct bytecode_buffer *buffer) {
+     write_declarations(This, buffer, shader->inputs, shader->num_inputs, BWRITERSPR_INPUT);
++    if (shader->type == ST_PIXEL)
++        write_misc_declarations(This, shader, buffer);
+     write_declarations(This, buffer, shader->outputs, shader->num_outputs, BWRITERSPR_OUTPUT);
+     write_constF(shader, buffer, TRUE);
+     write_constB(shader, buffer, TRUE);
+diff --git a/dlls/d3dcompiler_43/d3dcompiler_private.h b/dlls/d3dcompiler_43/d3dcompiler_private.h
+index 588a224..6ebc300 100644
+--- a/dlls/d3dcompiler_43/d3dcompiler_private.h
++++ b/dlls/d3dcompiler_43/d3dcompiler_private.h
+@@ -142,8 +142,9 @@ struct bwriter_shader
+     struct samplerdecl      *samplers;
+     unsigned int            num_samplers;
+ 
+-    /* Are special pixel shader 3.0 registers declared? */
+-    BOOL                    vPos, vFace;
++    /* Write masks of the declared pixel shader 3.0 vPos and vFace registers,
++     * or 0 if they aren't declared. */
++    uint32_t                vPos, vFace;
+ 
+     /* Array of shader instructions - The shader code itself */
+     struct instruction      **instr;
+-- 
+2.43.0
+
