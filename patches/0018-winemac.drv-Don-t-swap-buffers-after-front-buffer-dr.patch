@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 11:16:12 +0000
+Subject: [PATCH] winemac.drv: Don't swap buffers after front buffer drawing
+ before macOS 10.12.
+
+When a program draws to the front buffer and flushes, opengl32 asks the
+driver to present it (GL_FLUSH_PRESENT), and winemac called
+-[NSOpenGLContext flushBuffer], which swaps buffers. Before 10.12 the
+context draws to a window server surface whose front buffer is already
+on screen after glFlush(), so the swap replaced the program's output
+with the back buffer it never drew.
+
+ddraw in windowed (DDSCL_NORMAL) mode updates the primary surface by
+blitting to the GL front buffer. 3DMark2001 SE draws its splash screen
+that way, and the splash kept dropping out to a black or garbage screen
+for the whole time it was up.
+---
+ dlls/winemac.drv/cocoa_opengl.m | 24 ++++++++++++++++++++++++
+ dlls/winemac.drv/macdrv_cocoa.h |  1 +
+ dlls/winemac.drv/opengl.c       |  3 ++-
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/cocoa_opengl.m b/dlls/winemac.drv/cocoa_opengl.m
+index c15aefe..e1f9169 100644
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -331,3 +331,27 @@ void macdrv_flush_opengl_context(WineOpenGLContext *context)
+     [context flushBuffer];
+ }
+ }
++
++/***********************************************************************
++ *              macdrv_present_opengl_front_buffer
++ *
++ * Shows what was drawn to the front buffer and flushed with glFlush().
++ */
++void macdrv_present_opengl_front_buffer(WineOpenGLContext *context)
++{
++@autoreleasepool
++{
++    /* Before macOS 10.12 (no IOSurface class) the context draws to a window
++       server surface, and its front buffer is what is on screen: glFlush()
++       already put the front buffer drawing there. -flushBuffer would swap
++       in the back buffer, which the program never drew, so programs that
++       draw only to the front buffer (like ddraw in windowed mode) flicker
++       between their output and garbage. */
++    if (!NSClassFromString(@"IOSurface"))
++    {
++        macdrv_update_opengl_context(context);
++        return;
++    }
++    macdrv_flush_opengl_context(context);
++}
++}
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index d46eb0d..5914d82 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -556,6 +556,7 @@ extern void macdrv_get_input_source_info(CFDataRef* uchr,CGEventSourceKeyboardTy
+ extern void macdrv_make_context_current(WineOpenGLContext *context, WineContentView *view, CGRect r);
+ extern void macdrv_update_opengl_context(WineOpenGLContext *context);
+ extern void macdrv_flush_opengl_context(WineOpenGLContext *context);
++extern void macdrv_present_opengl_front_buffer(WineOpenGLContext *context);
+ 
+ 
+ /* systray / status item */
+diff --git a/dlls/winemac.drv/opengl.c b/dlls/winemac.drv/opengl.c
+index 06c5301..3bfbe30 100644
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -1649,7 +1649,8 @@ static void macdrv_surface_flush(struct opengl_drawable *base, UINT flags)
+     if (flags & GL_FLUSH_UPDATED) macdrv_context_select_drawable(context, base);
+     if (flags & GL_FLUSH_PRESENT)
+     {
+-        macdrv_flush_opengl_context(context->context);
++        /* GL_FLUSH_PRESENT: the program drew to the front buffer and flushed */
++        macdrv_present_opengl_front_buffer(context->context);
+         client_surface_present(base->client);
+     }
+ }
+-- 
+2.43.0
+
