@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 08:28:15 +0000
+Subject: [PATCH] dinput: Remove the device's CBT hook when it is unacquired.
+
+The input thread installs a WH_CBT hook for each acquired device with
+DISCL_FOREGROUND and refreshes it for the devices still in the acquired
+list, but Unacquire only took the device off the list, so its hook was
+never removed. An application that acquires and unacquires its devices
+repeatedly piles up hooks; once 25 are chained, win32u's recursion limit
+skips the application's own WH_CBT hook.
+
+3DMark2001 SE acquires the mouse and keyboard for each test; at the 14th
+test the 24 leftover hooks plus one new one used up the limit, MFC's
+window-creation hook was skipped, the test window had no CWnd, and the
+run stopped with "Unable to use mouse".
+---
+ dlls/dinput/dinput_main.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/dlls/dinput/dinput_main.c b/dlls/dinput/dinput_main.c
+index 6062ff4..25eab02 100644
+--- a/dlls/dinput/dinput_main.c
++++ b/dlls/dinput/dinput_main.c
+@@ -465,6 +465,7 @@ void dinput_hooks_unacquire_device( IDirectInputDevice8W *iface )
+     struct dinput_device *impl = impl_from_IDirectInputDevice8W( iface );
+ 
+     EnterCriticalSection( &dinput_hook_crit );
++    unhook_device_window_foreground_changes( impl );
+     list_remove( &impl->entry );
+     LeaveCriticalSection( &dinput_hook_crit );
+ 
+-- 
+2.43.0
+
