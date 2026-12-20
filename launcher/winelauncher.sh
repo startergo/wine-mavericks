@@ -132,11 +132,11 @@ cmd_new_bottle() { # name version(winxp|win7|win10|win98|...)
     # Skip the Mono/Gecko download prompts: they need the network and a newer OS.
     export WINEDLLOVERRIDES="mscoree,mshtml="
     log="$LOGS/new bottle $name.log"
-    if ! "$WINE" wineboot -i >> "$log" 2>&1; then
-        die "Wine could not set up the bottle. See $log"
-    fi
-    "$WINE" winecfg -v "$ver" >> "$log" 2>&1 || die "Wine could not set the Windows version. See $log"
-    "$WINESERVER" -w >> "$log" 2>&1 || die "Wine could not finish setting up the bottle. See $log"
+    # On failure, remove the half-made bottle so the name can be used again.
+    fail() { "$WINESERVER" -k > /dev/null 2>&1; rm -rf "$dir"; die "$1 See $log"; }
+    "$WINE" wineboot -i >> "$log" 2>&1 || fail "Wine could not set up the bottle."
+    "$WINE" winecfg -v "$ver" >> "$log" 2>&1 || fail "Wine could not set the Windows version."
+    "$WINESERVER" -w >> "$log" 2>&1 || fail "Wine could not finish setting up the bottle."
     [ -n "$DEFAULT_BOTTLE" ] && [ -d "$BOTTLES/$DEFAULT_BOTTLE" ] || { DEFAULT_BOTTLE="$name"; save_settings; }
     echo "$name"
 }
