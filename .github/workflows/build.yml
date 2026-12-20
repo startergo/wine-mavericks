@@ -133,7 +133,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "$notes"
           else
-            tag="${WINE_REF}-mavericks-r${GITHUB_RUN_NUMBER}"
+            # Zero-pad the run number so tags sort in run order when compared as text
+            # (r009 < r010 < r100), which is how GitHub orders the release list.
+            tag="${WINE_REF}-mavericks-r$(printf '%03d' "$GITHUB_RUN_NUMBER")"
             extra=()
             [ "$GITHUB_REF" = refs/heads/main ] || extra=(--prerelease)
             # A re-run keeps the run number: replace the assets of the release it made before.
