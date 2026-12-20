@@ -32,6 +32,12 @@ On Ubuntu 24.04 with the packages listed in the workflow:
 ./scripts/build-wine.sh       # WINE_REF=wine-11.23 by default
 ```
 
+## Double-click launcher
+
+`launcher/` builds *Wine Mavericks.app*, a CrossOver-style front end: double-click to
+run programs, manage bottles and make one-click apps for installed programs. See
+[launcher/README.md](launcher/README.md).
+
 ## Status
 
 The i386-darwin and 10.9 compatibility patches are in `patches/` (0001-0008). Without them the build fails:
