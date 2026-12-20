@@ -19,8 +19,9 @@ on open theItems
 		if p does not end with "/" then
 			try
 				sh("run " & quoted form of bottle & " " & quoted form of p)
-			on error errText
-				display alert "Could not start " & p message errText
+				if p does not end with ".msi" and p does not end with ".MSI" then offerLauncher(bottle, p, stripExt(fileName(p)))
+			on error errText number errNum
+				if errNum is not -128 then display alert "Could not start " & p message errText
 			end try
 		end if
 	end repeat
@@ -162,6 +163,16 @@ on offerLauncher(bottle, f, label)
 	set r to button returned of (display dialog "Starting " & label & "..." & return & return & "Make a Mac app for it, so next time you can just double-click it (or keep it in the Dock)?" with title appTitle buttons {"No Thanks", "Make App..."} default button 1 giving up after 20)
 	if r is not "Make App..." then return
 	set label to text returned of (display dialog "Name of the app:" default answer label with title appTitle buttons {"Cancel", "Make App"} default button 2 cancel button 1)
+	set existing to sh("launcher-path " & quoted form of label)
+	set alreadyThere to true
+	try
+		do shell script "test -e " & quoted form of existing
+	on error
+		set alreadyThere to false
+	end try
+	if alreadyThere then
+		display dialog "There is already an app called \"" & label & "\" in Wine Programs. Replace it?" with title appTitle buttons {"Cancel", "Replace"} default button 1 cancel button 1 with icon caution
+	end if
 	set app_path to sh("make-launcher " & quoted form of bottle & " " & quoted form of f & " " & quoted form of label)
 	tell application "Finder"
 		reveal (POSIX file app_path as alias)

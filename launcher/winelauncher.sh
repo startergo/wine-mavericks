@@ -135,8 +135,8 @@ cmd_new_bottle() { # name version(winxp|win7|win10|win98|...)
     if ! "$WINE" wineboot -i >> "$log" 2>&1; then
         die "Wine could not set up the bottle. See $log"
     fi
-    "$WINE" winecfg -v "$ver" >> "$log" 2>&1
-    "$WINESERVER" -w >> "$log" 2>&1
+    "$WINE" winecfg -v "$ver" >> "$log" 2>&1 || die "Wine could not set the Windows version. See $log"
+    "$WINESERVER" -w >> "$log" 2>&1 || die "Wine could not finish setting up the bottle. See $log"
     [ -n "$DEFAULT_BOTTLE" ] && [ -d "$BOTTLES/$DEFAULT_BOTTLE" ] || { DEFAULT_BOTTLE="$name"; save_settings; }
     echo "$name"
 }
@@ -145,9 +145,9 @@ cmd_import_bottle() { # name prefix-path
     local name
     name="$(clean_name "$1")"
     [ -n "$name" ] || die "Give the bottle a name."
-    [ -f "$2/system.reg" ] || die "That folder is not a Wine prefix (it has no system.reg)."
+    [ -d "$2/drive_c" ] && [ -f "$2/system.reg" ] || die "That folder is not a Wine prefix (it needs drive_c and system.reg)."
     [ -e "$BOTTLES/$name" ] && die "A bottle called \"$name\" already exists."
-    ln -s "$2" "$BOTTLES/$name"
+    ln -s "$(cd "$2" && pwd)" "$BOTTLES/$name" || die "Could not add the bottle."
     [ -n "$DEFAULT_BOTTLE" ] && [ -d "$BOTTLES/$DEFAULT_BOTTLE" ] || { DEFAULT_BOTTLE="$name"; save_settings; }
     echo "$name"
 }
@@ -155,6 +155,9 @@ cmd_import_bottle() { # name prefix-path
 cmd_make_launcher() { # bottle file label -> prints the app path
     local bottle="$1" file="$2" label app
     label="$(clean_name "${3:-$(basename "${file%.*}")}")"
+    [ -n "$label" ] || die "Give the app a name."
+    [ -e "$file" ] || die "File not found: $file"
+    case "$file" in /*) ;; *) file="$PWD/$file" ;; esac
     bottle_dir "$bottle" > /dev/null || exit 1
     mkdir -p "$LAUNCHER_DIR"
     app="$LAUNCHER_DIR/$label.app"
@@ -200,7 +203,7 @@ cmd="${1:-help}"; [ $# -gt 0 ] && shift
 case "$cmd" in
     wine-path)      need_wine; printf '%s\n' "$WINE_DIR" ;;
     set-wine)       [ -x "$1/bin/wine" ] || die "That folder has no bin/wine in it."
-                    WINE_DIR="$1"; save_settings ;;
+                    WINE_DIR="$(cd "$1" && pwd)"; save_settings ;;
     bottles)        for b in "$BOTTLES"/*; do [ -d "$b" ] && basename "$b"; done; true ;;
     bottle-path)    bottle_dir "${1:-}" ;;
     default-bottle) [ -n "$DEFAULT_BOTTLE" ] && [ -d "$BOTTLES/$DEFAULT_BOTTLE" ] && echo "$DEFAULT_BOTTLE"; true ;;
@@ -217,6 +220,7 @@ case "$cmd" in
     stop)           need_wine; set_env "${1:-}"; "$WINESERVER" -k ;;
     logs)           open "$LOGS" ;;
     launcher-dir)   mkdir -p "$LAUNCHER_DIR"; printf '%s\n' "$LAUNCHER_DIR" ;;
+    launcher-path)  printf '%s/%s.app\n' "$LAUNCHER_DIR" "$(clean_name "${1:-}")" ;;
     *)
         cat <<EOF
 usage: winelauncher.sh COMMAND [ARGS]
