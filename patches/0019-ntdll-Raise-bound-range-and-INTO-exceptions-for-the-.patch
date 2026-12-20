@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:29:21 +0000
+Subject: [PATCH] ntdll: Raise bound-range and INTO exceptions for the traps
+ macOS sends as SIGTRAP and SIGFPE.
+
+On macOS a BOUND fault (#BR, trap 5) arrives as SIGTRAP and an INTO fault
+(#OF, trap 4) as SIGFPE, not as SIGSEGV as on Linux. trap_handler() turned
+trap 5 into EXCEPTION_BREAKPOINT (and backed EIP up by one), and fpe_handler()
+did not know trap 4. AquaMark3's protector executes BOUND on purpose and
+expects EXCEPTION_ARRAY_BOUNDS_EXCEEDED in its handler; given a breakpoint,
+its handler unwinds with a zero stack pointer and the process hangs.
+---
+ dlls/ntdll/unix/signal_i386.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/ntdll/unix/signal_i386.c b/dlls/ntdll/unix/signal_i386.c
+index b3efc9d..7bf2374 100644
+--- a/dlls/ntdll/unix/signal_i386.c
++++ b/dlls/ntdll/unix/signal_i386.c
+@@ -2074,6 +2074,9 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+         }
+         xcontext.c.EFlags &= ~0x100;  /* clear single-step flag */
+         break;
++    case TRAP_x86_BOUND:    /* Bound range exception (macOS sends SIGTRAP) */
++        rec.ExceptionCode = EXCEPTION_ARRAY_BOUNDS_EXCEEDED;
++        break;
+     case TRAP_x86_BPTFLT:   /* Breakpoint exception */
+         rec.ExceptionAddress = (char *)rec.ExceptionAddress - 1;  /* back up over the int3 instruction */
+         /* fall through */
+@@ -2108,6 +2111,9 @@ static void fpe_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     case TRAP_x86_DIVIDE:   /* Division by zero exception */
+         rec.ExceptionCode = EXCEPTION_INT_DIVIDE_BY_ZERO;
+         break;
++    case TRAP_x86_OFLOW:    /* Overflow exception (macOS sends SIGFPE) */
++        rec.ExceptionCode = EXCEPTION_INT_OVERFLOW;
++        break;
+     case TRAP_x86_FPOPFLT:   /* Coprocessor segment overrun */
+         rec.ExceptionCode = EXCEPTION_FLT_INVALID_OPERATION;
+         break;
+-- 
+2.43.0
+
