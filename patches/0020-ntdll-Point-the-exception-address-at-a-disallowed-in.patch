@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 03:23:26 +0000
+Subject: [PATCH] ntdll: Point the exception address at a disallowed int $n
+ instruction on macOS.
+
+macOS reports the general protection fault from an "int $n" that user mode
+may not execute (for example int 1) with EIP already past the two-byte
+instruction, where Windows and Linux leave it on the instruction. Back
+EIP up so the EXCEPTION_ACCESS_VIOLATION carries the Windows address and
+handle_interrupt() sees the same EIP as on Linux. AquaMark3's protector
+executes int 1 on purpose and its handler only accepts the fault at the
+instruction's address; otherwise it unwinds with a zero stack pointer
+and the process hangs.
+---
+ dlls/ntdll/unix/signal_i386.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/dlls/ntdll/unix/signal_i386.c b/dlls/ntdll/unix/signal_i386.c
+index 7bf2374..b445b83 100644
+--- a/dlls/ntdll/unix/signal_i386.c
++++ b/dlls/ntdll/unix/signal_i386.c
+@@ -1982,6 +1982,21 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     case TRAP_x86_PROTFLT:   /* General protection fault */
+         {
+             WORD err = ERROR_sig(sigcontext);
++#ifdef __APPLE__
++            /* macOS reports the fault from an "int $n" that is not allowed from user mode with
++             * EIP already past the instruction. Back up, so that the exception address points
++             * to the instruction as on Windows (and Linux). */
++            if ((err & 7) == 2)
++            {
++                const BYTE *instr = (const BYTE *)EIP_sig(sigcontext) - 2;
++                if (instr[0] == 0xcd && instr[1] == (err >> 3))
++                {
++                    EIP_sig(sigcontext) -= 2;
++                    xcontext.c.Eip -= 2;
++                    rec.ExceptionAddress = (void *)xcontext.c.Eip;
++                }
++            }
++#endif
+             if (!err && (rec.ExceptionCode = is_privileged_instr( &xcontext.c ))) break;
+             if ((err & 7) == 2 && handle_interrupt( data, err >> 3, sigcontext, &rec, &xcontext )) return;
+             rec.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+-- 
+2.43.0
+
