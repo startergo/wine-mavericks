@@ -71,7 +71,8 @@ launch() { # bottle logname workdir cmd...
         echo "=== $(date '+%Y-%m-%d %H:%M:%S')  bottle: $bottle"
         echo "=== $*"
     } >> "$log"
-    ( cd "$dir" 2>/dev/null || cd "$HOME"; exec "$@" ) >> "$log" 2>&1 < /dev/null &
+    # nohup: keep the program running when the caller (a Terminal or ssh session) goes away.
+    ( cd "$dir" 2>/dev/null || cd "$HOME"; exec nohup "$@" ) >> "$log" 2>&1 < /dev/null &
     disown 2>/dev/null || true
 }
 
@@ -160,7 +161,9 @@ cmd_make_launcher() { # bottle file label -> prints the app path
     rm -rf "$app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$RES/winelauncher.sh" "$app/Contents/Resources/"
-    [ -f "$RES/applet.icns" ] && cp "$RES/applet.icns" "$app/Contents/Resources/"
+    for icon in "$RES"/*.icns; do
+        [ -f "$icon" ] && { cp "$icon" "$app/Contents/Resources/applet.icns"; break; }
+    done
     {
         echo '#!/bin/bash'
         echo "# Made by Wine Mavericks: runs one program in one bottle."

@@ -29,6 +29,7 @@ rm -rf "$app"
 osacompile -o "$app" "$here/main.applescript"
 cp "$here/winelauncher.sh" "$app/Contents/Resources/"
 chmod +x "$app/Contents/Resources/winelauncher.sh"
+cp "$here/WineMavericks.icns" "$app/Contents/Resources/droplet.icns"
 
 $pb -c "Set :CFBundleName Wine Mavericks" "$plist" 2>/dev/null || $pb -c "Add :CFBundleName string Wine Mavericks" "$plist"
 $pb -c "Delete :CFBundleIdentifier" "$plist" 2>/dev/null || true
