@@ -125,15 +125,20 @@ cmd_new_bottle() { # name version(winxp|win7|win10|win98|...)
     name="$(clean_name "$1")"; ver="${2:-winxp}"
     [ -n "$name" ] || die "Give the bottle a name."
     dir="$BOTTLES/$name"
-    [ -e "$dir" ] && die "A bottle called \"$name\" already exists."
+    { [ -e "$dir" ] || [ -L "$dir" ]; } && die "A bottle called \"$name\" already exists."
     need_wine
-    mkdir -p "$dir"
+    mkdir "$dir" || die "Could not make the bottle folder."
     export WINEPREFIX="$dir" WINEDEBUG=-all
     # Skip the Mono/Gecko download prompts: they need the network and a newer OS.
     export WINEDLLOVERRIDES="mscoree,mshtml="
     log="$LOGS/new bottle $name.log"
     # On failure, remove the half-made bottle so the name can be used again.
-    fail() { "$WINESERVER" -k > /dev/null 2>&1; rm -rf "$dir"; die "$1 See $log"; }
+    # (wineserver -k fails when no server is left running, so its status is not checked.)
+    fail() {
+        "$WINESERVER" -k > /dev/null 2>&1
+        rm -rf "$dir" || die "$1 The half-made bottle could not be removed: $dir. See $log"
+        die "$1 See $log"
+    }
     "$WINE" wineboot -i >> "$log" 2>&1 || fail "Wine could not set up the bottle."
     "$WINE" winecfg -v "$ver" >> "$log" 2>&1 || fail "Wine could not set the Windows version."
     "$WINESERVER" -w >> "$log" 2>&1 || fail "Wine could not finish setting up the bottle."
@@ -146,7 +151,7 @@ cmd_import_bottle() { # name prefix-path
     name="$(clean_name "$1")"
     [ -n "$name" ] || die "Give the bottle a name."
     [ -d "$2/drive_c" ] && [ -f "$2/system.reg" ] || die "That folder is not a Wine prefix (it needs drive_c and system.reg)."
-    [ -e "$BOTTLES/$name" ] && die "A bottle called \"$name\" already exists."
+    { [ -e "$BOTTLES/$name" ] || [ -L "$BOTTLES/$name" ]; } && die "A bottle called \"$name\" already exists."
     ln -s "$(cd "$2" && pwd)" "$BOTTLES/$name" || die "Could not add the bottle."
     [ -n "$DEFAULT_BOTTLE" ] && [ -d "$BOTTLES/$DEFAULT_BOTTLE" ] || { DEFAULT_BOTTLE="$name"; save_settings; }
     echo "$name"
