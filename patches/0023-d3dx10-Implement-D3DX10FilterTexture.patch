@@ -1,0 +1,88 @@
+From c981f04f9de3ae0467a9ac2d48b8e00d23e1398f Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:01:23 +0000
+Subject: [PATCH] d3dx10: Implement D3DX10FilterTexture().
+
+Generate each mip level below src_level from the level above it with
+D3DX10LoadTextureFromTexture(), using a box filter by default.
+
+3DMark Vantage calls it while loading its first test; with the stub, the test
+throws test_utility::exception_during_test and aborts.
+---
+ dlls/d3dx10_43/d3dx10_43_main.c |  7 ------
+ dlls/d3dx10_43/texture.c        | 44 +++++++++++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/d3dx10_43/d3dx10_43_main.c b/dlls/d3dx10_43/d3dx10_43_main.c
+index ba6de56..9e44714 100644
+--- a/dlls/d3dx10_43/d3dx10_43_main.c
++++ b/dlls/d3dx10_43/d3dx10_43_main.c
+@@ -148,13 +148,6 @@ HRESULT WINAPI D3DX10CreateDeviceAndSwapChain(IDXGIAdapter *adapter, D3D10_DRIVE
+             D3D10_1_SDK_VERSION, desc, swapchain, (ID3D10Device1 **)device);
+ }
+ 
+-HRESULT WINAPI D3DX10FilterTexture(ID3D10Resource *texture, UINT src_level, UINT filter)
+-{
+-    FIXME("texture %p, src_level %u, filter %#x stub!\n", texture, src_level, filter);
+-
+-    return E_NOTIMPL;
+-}
+-
+ HRESULT WINAPI D3DX10GetFeatureLevel1(ID3D10Device *device, ID3D10Device1 **device1)
+ {
+     TRACE("device %p, device1 %p.\n", device, device1);
+diff --git a/dlls/d3dx10_43/texture.c b/dlls/d3dx10_43/texture.c
+index 1a341ef..8ca83db 100644
+--- a/dlls/d3dx10_43/texture.c
++++ b/dlls/d3dx10_43/texture.c
+@@ -1367,3 +1367,47 @@ HRESULT WINAPI D3DX10LoadTextureFromTexture(ID3D10Resource *src_texture, D3DX10_
+ 
+     return hr;
+ }
++
++HRESULT WINAPI D3DX10FilterTexture(ID3D10Resource *texture, UINT src_level, UINT filter)
++{
++    D3DX10_TEXTURE_LOAD_INFO load_info = { 0 };
++    struct d3dx_texture_info info;
++    unsigned int level;
++    HRESULT hr;
++
++    TRACE("texture %p, src_level %u, filter %#x.\n", texture, src_level, filter);
++
++    if (!texture)
++        return D3DERR_INVALIDCALL;
++
++    if (FAILED(hr = d3dx_texture_info_from_d3d10_resource(texture, &info)))
++        return hr;
++
++    if (src_level == D3DX10_DEFAULT)
++        src_level = 0;
++    if (src_level >= info.levels)
++        return D3DERR_INVALIDCALL;
++
++    if (!filter || filter == D3DX10_DEFAULT)
++        filter = D3DX10_FILTER_BOX;
++    if (FAILED(d3dx_validate_filter(filter)))
++        return D3DERR_INVALIDCALL;
++
++    /* Generate each level from the one above it. */
++    load_info.NumMips = 1;
++    load_info.NumElements = D3DX10_DEFAULT;
++    load_info.Filter = filter;
++    load_info.MipFilter = filter;
++    for (level = src_level + 1; level < info.levels; ++level)
++    {
++        load_info.SrcFirstMip = level - 1;
++        load_info.DstFirstMip = level;
++        if (FAILED(hr = D3DX10LoadTextureFromTexture(texture, &load_info, texture)))
++        {
++            WARN("Failed to generate level %u, hr %#lx.\n", level, hr);
++            return hr;
++        }
++    }
++
++    return S_OK;
++}
+-- 
+2.43.0
+
