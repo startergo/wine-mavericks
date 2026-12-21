@@ -1,0 +1,40 @@
+From 7b26c7a271c435a2a09269c02aedabeb7796e688 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:00:24 +0000
+Subject: [PATCH] winemac.drv: Release GL contexts on the main thread.
+
+macdrv_dispose_opengl_context() dropped the last reference to the
+WineOpenGLContext on the thread that destroyed it, while requests that use the
+context could still be pending or running on the main thread. On 10.9 this
+crashes 3DMark Vantage in objc_msgSend on the main thread right after its test
+thread deletes its GL contexts.
+
+Do the final release through OnMainThreadAsync(), so it runs after every request
+already queued for the main thread.
+---
+ dlls/winemac.drv/cocoa_opengl.m | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/cocoa_opengl.m b/dlls/winemac.drv/cocoa_opengl.m
+index c15aefe..ccba7c7 100644
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -219,7 +219,14 @@ void macdrv_dispose_opengl_context(WineOpenGLContext *context)
+ @autoreleasepool
+ {
+     [context removeFromViews:YES];
+-    [context release];
++    /* Drop the last reference on the main thread, after any requests already queued
++       for it (e.g. -removeGLContext: from removeFromViews), so that AppKit's main
++       thread never messages a context that another thread has already freed. */
++    if ([NSThread isMainThread])
++        [context release];
++    else OnMainThreadAsync(^{
++        [context release];
++    });
+ }
+ }
+ 
+-- 
+2.43.0
+
