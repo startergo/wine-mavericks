@@ -1,0 +1,227 @@
+From ecf3c3e5d5b1b0efdb5e81b0beaa38115b5036ee Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:59:05 +0000
+Subject: [PATCH] d3dx: Support R11G11B10_FLOAT and R9G9B9E5_SHAREDEXP
+ textures.
+
+3DMark Vantage loads HDR cube maps (Pictures/common/jn_temp_diffuse_cube.dds)
+stored as DXT10 DDS files in DXGI_FORMAT_R11G11B10_FLOAT, and
+D3DX10GetImageInfoFromMemory failed on them with "Unhandled DXGI format 0x1a".
+
+Add both packed float formats to the shared d3dx pixel format table, with
+conversions to and from struct d3dx_color, and map them to and from DXGI.
+---
+ dlls/d3dx10_43/texture.c     |   2 +
+ dlls/d3dx9_36/d3dx_helpers.c | 127 +++++++++++++++++++++++++++++++++++
+ dlls/d3dx9_36/d3dx_helpers.h |   2 +
+ 3 files changed, 131 insertions(+)
+
+diff --git a/dlls/d3dx10_43/texture.c b/dlls/d3dx10_43/texture.c
+index 4a65db1..f6dcd5c 100644
+--- a/dlls/d3dx10_43/texture.c
++++ b/dlls/d3dx10_43/texture.c
+@@ -126,6 +126,8 @@ static DXGI_FORMAT dxgi_format_from_d3dx_pixel_format_id(enum d3dx_pixel_format_
+         case D3DX_PIXEL_FORMAT_R32G32_FLOAT:            return DXGI_FORMAT_R32G32_FLOAT;
+         case D3DX_PIXEL_FORMAT_R32G32B32_FLOAT:         return DXGI_FORMAT_R32G32B32_FLOAT;
+         case D3DX_PIXEL_FORMAT_R32G32B32A32_FLOAT:      return DXGI_FORMAT_R32G32B32A32_FLOAT;
++        case D3DX_PIXEL_FORMAT_R11G11B10_FLOAT:         return DXGI_FORMAT_R11G11B10_FLOAT;
++        case D3DX_PIXEL_FORMAT_R9G9B9E5_SHAREDEXP:      return DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
+         case D3DX_PIXEL_FORMAT_G8R8_G8B8_UNORM:         return DXGI_FORMAT_G8R8_G8B8_UNORM;
+         case D3DX_PIXEL_FORMAT_R8G8_B8G8_UNORM:         return DXGI_FORMAT_R8G8_B8G8_UNORM;
+         case D3DX_PIXEL_FORMAT_BC1_UNORM:               return DXGI_FORMAT_BC1_UNORM;
+diff --git a/dlls/d3dx9_36/d3dx_helpers.c b/dlls/d3dx9_36/d3dx_helpers.c
+index e0c8757..43b2cb4 100644
+--- a/dlls/d3dx9_36/d3dx_helpers.c
++++ b/dlls/d3dx9_36/d3dx_helpers.c
+@@ -132,6 +132,8 @@ static const struct pixel_format_desc formats[] =
+     {D3DX_PIXEL_FORMAT_R32G32_FLOAT,             { 0, 32, 32,  0}, { 0,  0, 32,  0},  8, 1, 1,  8, CTYPE_EMPTY, CTYPE_FLOAT, 0           },
+     {D3DX_PIXEL_FORMAT_R32G32B32_FLOAT,          { 0, 32, 32, 32}, { 0,  0, 32, 64}, 12, 1, 1, 12, CTYPE_EMPTY, CTYPE_FLOAT, FMT_FLAG_DXGI},
+     {D3DX_PIXEL_FORMAT_R32G32B32A32_FLOAT,       {32, 32, 32, 32}, {96,  0, 32, 64}, 16, 1, 1, 16, CTYPE_FLOAT, CTYPE_FLOAT, 0           },
++    {D3DX_PIXEL_FORMAT_R11G11B10_FLOAT,          { 0, 11, 11, 10}, { 0,  0, 11, 22},  4, 1, 1,  4, CTYPE_EMPTY, CTYPE_FLOAT, FMT_FLAG_DXGI},
++    {D3DX_PIXEL_FORMAT_R9G9B9E5_SHAREDEXP,       { 0,  9,  9,  9}, { 0,  0,  9, 18},  4, 1, 1,  4, CTYPE_EMPTY, CTYPE_FLOAT, FMT_FLAG_DXGI},
+     {D3DX_PIXEL_FORMAT_P1_UINT,                  { 8,  8,  8,  8}, { 0,  0,  0,  0},  1, 8, 1,  1, CTYPE_INDEX, CTYPE_INDEX, FMT_FLAG_INTERNAL},
+     {D3DX_PIXEL_FORMAT_P2_UINT,                  { 8,  8,  8,  8}, { 0,  0,  0,  0},  1, 4, 1,  1, CTYPE_INDEX, CTYPE_INDEX, FMT_FLAG_INTERNAL},
+     {D3DX_PIXEL_FORMAT_P4_UINT,                  { 8,  8,  8,  8}, { 0,  0,  0,  0},  1, 2, 1,  1, CTYPE_INDEX, CTYPE_INDEX, FMT_FLAG_INTERNAL},
+@@ -438,6 +440,8 @@ enum d3dx_pixel_format_id d3dx_pixel_format_id_from_dxgi_format(uint32_t format)
+         case DXGI_FORMAT_R32G32_FLOAT:             return D3DX_PIXEL_FORMAT_R32G32_FLOAT;
+         case DXGI_FORMAT_R32G32B32_FLOAT:          return D3DX_PIXEL_FORMAT_R32G32B32_FLOAT;
+         case DXGI_FORMAT_R32G32B32A32_FLOAT:       return D3DX_PIXEL_FORMAT_R32G32B32A32_FLOAT;
++        case DXGI_FORMAT_R11G11B10_FLOAT:          return D3DX_PIXEL_FORMAT_R11G11B10_FLOAT;
++        case DXGI_FORMAT_R9G9B9E5_SHAREDEXP:       return D3DX_PIXEL_FORMAT_R9G9B9E5_SHAREDEXP;
+         case DXGI_FORMAT_G8R8_G8B8_UNORM:          return D3DX_PIXEL_FORMAT_G8R8_G8B8_UNORM;
+         case DXGI_FORMAT_R8G8_B8G8_UNORM:          return D3DX_PIXEL_FORMAT_R8G8_B8G8_UNORM;
+         case DXGI_FORMAT_BC1_UNORM:
+@@ -2186,6 +2190,111 @@ static enum range get_range_for_component_type(enum component_type type)
+     }
+ }
+ 
++static inline float float_from_bits(uint32_t bits)
++{
++    float f;
++
++    memcpy(&f, &bits, sizeof(f));
++    return f;
++}
++
++static inline uint32_t float_to_bits(float f)
++{
++    uint32_t bits;
++
++    memcpy(&bits, &f, sizeof(bits));
++    return bits;
++}
++
++/* Unsigned small floats (R11G11B10_FLOAT): 5 exponent bits, bias 15, no sign. */
++static float small_float_to_32(uint32_t v, unsigned int mantissa_bits)
++{
++    uint32_t e = (v >> mantissa_bits) & 0x1f, m = v & ((1u << mantissa_bits) - 1);
++
++    if (e == 0x1f)
++        return float_from_bits(0x7f800000 | (m << (23 - mantissa_bits)));
++    if (!e)
++        return m * float_from_bits((127 - 14 - mantissa_bits) << 23);
++    return float_from_bits(((e - 15 + 127) << 23) | (m << (23 - mantissa_bits)));
++}
++
++static uint32_t float_32_to_small(float in, unsigned int mantissa_bits)
++{
++    const uint32_t max_finite = (0x1eu << mantissa_bits) | ((1u << mantissa_bits) - 1);
++    const unsigned int shift = 23 - mantissa_bits;
++    uint32_t u = float_to_bits(in), ret;
++    int e;
++
++    if ((u & 0x7fffffff) > 0x7f800000)
++        return (0x1fu << mantissa_bits) | (1u << (mantissa_bits - 1));
++    if (u & 0x80000000)
++        return 0;
++    if (u == 0x7f800000)
++        return 0x1fu << mantissa_bits;
++
++    e = (int)(u >> 23) - 127 + 15;
++    if (e >= 0x1f)
++        return max_finite;
++    if (e <= 0)
++    {
++        unsigned int denorm_shift = shift + 1 - e;
++
++        if (denorm_shift > 24)
++            return 0;
++        u = (u & 0x7fffff) | 0x800000;
++        return (u + (1u << (denorm_shift - 1))) >> denorm_shift;
++    }
++
++    ret = ((uint32_t)e << mantissa_bits) + (((u & 0x7fffff) + (1u << (shift - 1))) >> shift);
++    return min(ret, max_finite);
++}
++
++/* R9G9B9E5_SHAREDEXP: 9 bit mantissas with a shared 5 bit exponent, bias 15. */
++static void sharedexp_to_d3dx_color(uint32_t v, struct d3dx_color *dst)
++{
++    const float scale = float_from_bits(((v >> 27) - 15 - 9 + 127) << 23);
++
++    dst->value.x = (v & 0x1ff) * scale;
++    dst->value.y = ((v >> 9) & 0x1ff) * scale;
++    dst->value.z = ((v >> 18) & 0x1ff) * scale;
++    dst->value.w = 1.0f;
++}
++
++static uint32_t sharedexp_from_d3dx_color(const struct d3dx_color *src)
++{
++    const float max_value = 65408.0f; /* (511 / 512) * 2^16 */
++    float c[3] = { src->value.x, src->value.y, src->value.z }, max_c, scale;
++    uint32_t ret, m;
++    int exp, i;
++
++    for (i = 0; i < 3; ++i)
++    {
++        if (!(c[i] > 0.0f))
++            c[i] = 0.0f;
++        else if (c[i] > max_value)
++            c[i] = max_value;
++    }
++    max_c = max(max(c[0], c[1]), c[2]);
++    if (max_c == 0.0f)
++        return 0;
++
++    exp = max((int)(float_to_bits(max_c) >> 23) - 127, -16) + 1 + 15;
++    scale = float_from_bits((exp - 15 - 9 + 127) << 23);
++    if ((uint32_t)(max_c / scale + 0.5f) == 512)
++    {
++        ++exp;
++        scale *= 2.0f;
++    }
++
++    ret = (uint32_t)exp << 27;
++    for (i = 0; i < 3; ++i)
++    {
++        m = min((uint32_t)(c[i] / scale + 0.5f), 511);
++        ret |= m << (9 * i);
++    }
++    return ret;
++}
++
+ /* It doesn't work for components bigger than 32 bits (or somewhat smaller but unaligned). */
+ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *src, const PALETTEENTRY *palette,
+         struct d3dx_color *dst)
+@@ -2195,6 +2304,13 @@ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *sr
+ 
+     dst->rgb_range = get_range_for_component_type(format->rgb_type);
+     dst->a_range = get_range_for_component_type(format->a_type);
++    if (format->format == D3DX_PIXEL_FORMAT_R9G9B9E5_SHAREDEXP)
++    {
++        memcpy(&tmp, src, sizeof(tmp));
++        sharedexp_to_d3dx_color(tmp, dst);
++        return;
++    }
++
+     for (c = 0; c < 4; ++c)
+     {
+         const enum component_type dst_ctype = !c ? format->a_type : format->rgb_type;
+@@ -2214,6 +2330,8 @@ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *sr
+             case CTYPE_FLOAT:
+                 if (format->bits[c] == 16)
+                     *dst_component = float_16_to_32(tmp);
++                else if (format->bits[c] == 11 || format->bits[c] == 10)
++                    *dst_component = small_float_to_32(tmp, format->bits[c] - 5);
+                 else
+                     *dst_component = *(float *)&tmp;
+                 break;
+@@ -2279,6 +2397,13 @@ void format_from_d3dx_color(const struct pixel_format_desc *format, const struct
+ 
+     memset(dst, 0, format->bytes_per_pixel);
+ 
++    if (format->format == D3DX_PIXEL_FORMAT_R9G9B9E5_SHAREDEXP)
++    {
++        v = sharedexp_from_d3dx_color(src);
++        memcpy(dst, &v, sizeof(v));
++        return;
++    }
++
+     for (c = 0; c < 4; ++c)
+     {
+         const enum component_type dst_ctype = !c ? format->a_type : format->rgb_type;
+@@ -2296,6 +2421,8 @@ void format_from_d3dx_color(const struct pixel_format_desc *format, const struct
+         case CTYPE_FLOAT:
+             if (format->bits[c] == 16)
+                 v = float_32_to_16(src_component);
++            else if (format->bits[c] == 11 || format->bits[c] == 10)
++                v = float_32_to_small(src_component, format->bits[c] - 5);
+             else
+                 v = *(DWORD *)&src_component;
+             break;
+diff --git a/dlls/d3dx9_36/d3dx_helpers.h b/dlls/d3dx9_36/d3dx_helpers.h
+index a9256ed..ee0867a 100644
+--- a/dlls/d3dx9_36/d3dx_helpers.h
++++ b/dlls/d3dx9_36/d3dx_helpers.h
+@@ -213,6 +213,8 @@ enum d3dx_pixel_format_id
+     D3DX_PIXEL_FORMAT_R32G32_FLOAT,
+     D3DX_PIXEL_FORMAT_R32G32B32_FLOAT,
+     D3DX_PIXEL_FORMAT_R32G32B32A32_FLOAT,
++    D3DX_PIXEL_FORMAT_R11G11B10_FLOAT,
++    D3DX_PIXEL_FORMAT_R9G9B9E5_SHAREDEXP,
+     D3DX_PIXEL_FORMAT_P1_UINT,
+     D3DX_PIXEL_FORMAT_P2_UINT,
+     D3DX_PIXEL_FORMAT_P4_UINT,
+-- 
+2.43.0
+
