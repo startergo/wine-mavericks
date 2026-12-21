@@ -1,0 +1,47 @@
+From b11c65085a6ec0cd1c18d4a2b2a5f0838e2f4470 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:11:00 +0000
+Subject: [PATCH] winemac.drv: Don't make later callers wait for the app icon
+ in SetDesktopWindow.
+
+pthread_once() blocks every other caller until set_app_icon() returns. Loading
+the icon calls back into PE code, which can wait for the loader lock. If another
+thread creates its desktop window while holding the loader lock (for instance
+while a DLL is loading opengl32 -> wined3d -> ddraw), the two threads deadlock.
+This hangs Futuremark SystemInfo's FMSIScan.exe, so 3DMark Vantage's system scan
+never finishes.
+
+Use an interlocked flag instead: the first caller sets the icon, and the others
+go on without waiting.
+---
+ dlls/winemac.drv/window.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 1aeeea8..fb1729a 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1207,7 +1207,7 @@ bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface
+  */
+ void macdrv_SetDesktopWindow(HWND hwnd)
+ {
+-    static pthread_once_t app_icon_once = PTHREAD_ONCE_INIT;
++    static LONG app_icon_set;
+     unsigned int width, height;
+ 
+     TRACE("%p\n", hwnd);
+@@ -1242,7 +1242,10 @@ void macdrv_SetDesktopWindow(HWND hwnd)
+         SERVER_END_REQ;
+     }
+ 
+-    pthread_once(&app_icon_once, set_app_icon);
++    /* Set the app icon once, but don't make later callers wait for it: loading the
++       icon calls back into PE code, which may need the loader lock that a thread
++       creating its desktop window while loading a DLL already holds. */
++    if (!InterlockedCompareExchange(&app_icon_set, 1, 0)) set_app_icon();
+ }
+ 
+ #define WM_WINE_NOTIFY_ACTIVITY WM_USER
+-- 
+2.43.0
+
