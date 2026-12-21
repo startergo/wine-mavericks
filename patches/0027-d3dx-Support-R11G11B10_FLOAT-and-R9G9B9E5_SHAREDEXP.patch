@@ -1,4 +1,4 @@
-From ecf3c3e5d5b1b0efdb5e81b0beaa38115b5036ee Mon Sep 17 00:00:00 2001
+From ceebbad1711317231f07fded0d6e76b40ef9ff96 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 22:59:05 +0000
 Subject: [PATCH] d3dx: Support R11G11B10_FLOAT and R9G9B9E5_SHAREDEXP
@@ -12,9 +12,9 @@ Add both packed float formats to the shared d3dx pixel format table, with
 conversions to and from struct d3dx_color, and map them to and from DXGI.
 ---
  dlls/d3dx10_43/texture.c     |   2 +
- dlls/d3dx9_36/d3dx_helpers.c | 127 +++++++++++++++++++++++++++++++++++
+ dlls/d3dx9_36/d3dx_helpers.c | 128 +++++++++++++++++++++++++++++++++++
  dlls/d3dx9_36/d3dx_helpers.h |   2 +
- 3 files changed, 131 insertions(+)
+ 3 files changed, 132 insertions(+)
 
 diff --git a/dlls/d3dx10_43/texture.c b/dlls/d3dx10_43/texture.c
 index 4a65db1..f6dcd5c 100644
@@ -30,7 +30,7 @@ index 4a65db1..f6dcd5c 100644
          case D3DX_PIXEL_FORMAT_R8G8_B8G8_UNORM:         return DXGI_FORMAT_R8G8_B8G8_UNORM;
          case D3DX_PIXEL_FORMAT_BC1_UNORM:               return DXGI_FORMAT_BC1_UNORM;
 diff --git a/dlls/d3dx9_36/d3dx_helpers.c b/dlls/d3dx9_36/d3dx_helpers.c
-index e0c8757..43b2cb4 100644
+index e0c8757..92a71ab 100644
 --- a/dlls/d3dx9_36/d3dx_helpers.c
 +++ b/dlls/d3dx9_36/d3dx_helpers.c
 @@ -132,6 +132,8 @@ static const struct pixel_format_desc formats[] =
@@ -51,7 +51,7 @@ index e0c8757..43b2cb4 100644
          case DXGI_FORMAT_G8R8_G8B8_UNORM:          return D3DX_PIXEL_FORMAT_G8R8_G8B8_UNORM;
          case DXGI_FORMAT_R8G8_B8G8_UNORM:          return D3DX_PIXEL_FORMAT_R8G8_B8G8_UNORM;
          case DXGI_FORMAT_BC1_UNORM:
-@@ -2186,6 +2190,111 @@ static enum range get_range_for_component_type(enum component_type type)
+@@ -2186,6 +2190,112 @@ static enum range get_range_for_component_type(enum component_type type)
      }
  }
  
@@ -90,8 +90,9 @@ index e0c8757..43b2cb4 100644
 +    uint32_t u = float_to_bits(in), ret;
 +    int e;
 +
++    /* NaN: keep the top bits of the payload, which small_float_to_32() stores there. */
 +    if ((u & 0x7fffffff) > 0x7f800000)
-+        return (0x1fu << mantissa_bits) | (1u << (mantissa_bits - 1));
++        return (0x1fu << mantissa_bits) | max(1u, (u & 0x7fffff) >> shift);
 +    if (u & 0x80000000)
 +        return 0;
 +    if (u == 0x7f800000)
@@ -163,7 +164,7 @@ index e0c8757..43b2cb4 100644
  /* It doesn't work for components bigger than 32 bits (or somewhat smaller but unaligned). */
  void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *src, const PALETTEENTRY *palette,
          struct d3dx_color *dst)
-@@ -2195,6 +2304,13 @@ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *sr
+@@ -2195,6 +2305,13 @@ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *sr
  
      dst->rgb_range = get_range_for_component_type(format->rgb_type);
      dst->a_range = get_range_for_component_type(format->a_type);
@@ -177,7 +178,7 @@ index e0c8757..43b2cb4 100644
      for (c = 0; c < 4; ++c)
      {
          const enum component_type dst_ctype = !c ? format->a_type : format->rgb_type;
-@@ -2214,6 +2330,8 @@ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *sr
+@@ -2214,6 +2331,8 @@ void format_to_d3dx_color(const struct pixel_format_desc *format, const BYTE *sr
              case CTYPE_FLOAT:
                  if (format->bits[c] == 16)
                      *dst_component = float_16_to_32(tmp);
@@ -186,7 +187,7 @@ index e0c8757..43b2cb4 100644
                  else
                      *dst_component = *(float *)&tmp;
                  break;
-@@ -2279,6 +2397,13 @@ void format_from_d3dx_color(const struct pixel_format_desc *format, const struct
+@@ -2279,6 +2398,13 @@ void format_from_d3dx_color(const struct pixel_format_desc *format, const struct
  
      memset(dst, 0, format->bytes_per_pixel);
  
@@ -200,7 +201,7 @@ index e0c8757..43b2cb4 100644
      for (c = 0; c < 4; ++c)
      {
          const enum component_type dst_ctype = !c ? format->a_type : format->rgb_type;
-@@ -2296,6 +2421,8 @@ void format_from_d3dx_color(const struct pixel_format_desc *format, const struct
+@@ -2296,6 +2422,8 @@ void format_from_d3dx_color(const struct pixel_format_desc *format, const struct
          case CTYPE_FLOAT:
              if (format->bits[c] == 16)
                  v = float_32_to_16(src_component);
