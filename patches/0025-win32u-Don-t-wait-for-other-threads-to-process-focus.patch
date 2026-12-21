@@ -1,0 +1,91 @@
+From 1d7589329249fc59f6dea415a76b943fec0f5c61 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 21:23:56 +0000
+Subject: [PATCH] win32u: Don't wait for other threads to process focus
+ messages.
+
+Like the activation messages, set_focus_window() sent WM_KILLFOCUS (and the
+IME activation messages) to the previous focus window with a blocking
+send_message(), even when that window belongs to another thread whose input is
+attached to ours.
+
+3DMark Vantage's test thread calls SetFocus() on its test window while the
+previous focus is the Flash control on the GUI thread, which only waits for the
+test, so the test thread hung in WM_KILLFOCUS.
+
+Send those messages to other threads' windows with send_notify_message() too,
+and move the helper above set_focus_window().
+---
+ dlls/win32u/input.c | 28 ++++++++++++++--------------
+ 1 file changed, 14 insertions(+), 14 deletions(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 93b501c..0a84fd5 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2071,6 +2071,16 @@ BOOL WINAPI NtUserReleaseCapture(void)
+     return set_capture_window( 0, 0, &previous );
+ }
+ 
++/* Send an activation or focus message. Like Windows, don't make the caller wait for another
++ * thread: it may not be processing messages. 3DMark Vantage attaches its GUI thread's
++ * input to its test thread and activates the test window there while the GUI thread
++ * only waits for the test, so a blocking WM_NCACTIVATE to the GUI window hangs both. */
++static void send_activation_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    if (is_current_thread_window( hwnd )) send_message( hwnd, msg, wparam, lparam );
++    else send_notify_message( hwnd, msg, wparam, lparam, FALSE );
++}
++
+ /*****************************************************************
+  *		set_focus_window
+  *
+@@ -2093,11 +2103,11 @@ static HWND set_focus_window( HWND hwnd )
+ 
+     if (previous)
+     {
+-        send_message( previous, WM_KILLFOCUS, (WPARAM)hwnd, 0 );
++        send_activation_message( previous, WM_KILLFOCUS, (WPARAM)hwnd, 0 );
+ 
+         ime_hwnd = get_default_ime_window( previous );
+         if (ime_hwnd)
+-            send_message( ime_hwnd, WM_IME_INTERNAL, IME_INTERNAL_DEACTIVATE,
++            send_activation_message( ime_hwnd, WM_IME_INTERNAL, IME_INTERNAL_DEACTIVATE,
+                           HandleToUlong(previous) );
+ 
+         if (hwnd != get_focus()) return previous;  /* changed by the message */
+@@ -2106,12 +2116,12 @@ static HWND set_focus_window( HWND hwnd )
+     {
+         ime_hwnd = get_default_ime_window( hwnd );
+         if (ime_hwnd)
+-            send_message( ime_hwnd, WM_IME_INTERNAL, IME_INTERNAL_ACTIVATE,
++            send_activation_message( ime_hwnd, WM_IME_INTERNAL, IME_INTERNAL_ACTIVATE,
+                           HandleToUlong(hwnd) );
+ 
+         NtUserNotifyWinEvent( EVENT_OBJECT_FOCUS, hwnd, OBJID_CLIENT, 0 );
+ 
+-        send_message( hwnd, WM_SETFOCUS, (WPARAM)previous, 0 );
++        send_activation_message( hwnd, WM_SETFOCUS, (WPARAM)previous, 0 );
+     }
+     return previous;
+ }
+@@ -2119,16 +2129,6 @@ static HWND set_focus_window( HWND hwnd )
+ /*******************************************************************
+  *		set_active_window
+  */
+-/* Send an activation message. Like Windows, don't make the caller wait for another
+- * thread: it may not be processing messages. 3DMark Vantage attaches its GUI thread's
+- * input to its test thread and activates the test window there while the GUI thread
+- * only waits for the test, so a blocking WM_NCACTIVATE to the GUI window hangs both. */
+-static void send_activation_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+-{
+-    if (is_current_thread_window( hwnd )) send_message( hwnd, msg, wparam, lparam );
+-    else send_notify_message( hwnd, msg, wparam, lparam, FALSE );
+-}
+-
+ BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD new_active_thread_id )
+ {
+     HWND previous = get_active_window();
+-- 
+2.43.0
+
