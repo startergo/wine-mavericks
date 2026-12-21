@@ -12,14 +12,14 @@ thread deletes its GL contexts.
 Do the final release through OnMainThreadAsync(), so it runs after every request
 already queued for the main thread.
 ---
- dlls/winemac.drv/cocoa_opengl.m | 9 ++++++++-
- 1 file changed, 8 insertions(+), 1 deletion(-)
+ dlls/winemac.drv/cocoa_opengl.m | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/winemac.drv/cocoa_opengl.m b/dlls/winemac.drv/cocoa_opengl.m
 index c15aefe..ccba7c7 100644
 --- a/dlls/winemac.drv/cocoa_opengl.m
 +++ b/dlls/winemac.drv/cocoa_opengl.m
-@@ -219,7 +219,14 @@ void macdrv_dispose_opengl_context(WineOpenGLContext *context)
+@@ -219,7 +219,12 @@ void macdrv_dispose_opengl_context(WineOpenGLContext *context)
  @autoreleasepool
  {
      [context removeFromViews:YES];
@@ -27,9 +27,7 @@ index c15aefe..ccba7c7 100644
 +    /* Drop the last reference on the main thread, after any requests already queued
 +       for it (e.g. -removeGLContext: from removeFromViews), so that AppKit's main
 +       thread never messages a context that another thread has already freed. */
-+    if ([NSThread isMainThread])
-+        [context release];
-+    else OnMainThreadAsync(^{
++    OnMainThreadAsync(^{
 +        [context release];
 +    });
  }
