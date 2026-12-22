@@ -1,4 +1,4 @@
-From 6e88ff45f7e22dac04f747c93d70545ad0b494c0 Mon Sep 17 00:00:00 2001
+From e5dd299c352d7c3b0843b594a96d946969a3ab79 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:29:24 +0000
 Subject: [PATCH] ntdll: Skip whole foreign regions when looking for free
@@ -10,14 +10,14 @@ then made one mach_vm_map() call per 64 KB step across it. In 3DMark Vantage on
 macOS 10.9 this took about 94% of the render thread's time. Ask the kernel for
 the region in the way and jump past it instead.
 ---
- dlls/ntdll/unix/virtual.c | 39 +++++++++++++++++++++++++++++++++++++++
- 1 file changed, 39 insertions(+)
+ dlls/ntdll/unix/virtual.c | 41 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
 
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index b2df50a..b002c99 100644
+index b2df50a..4e0c333 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
-@@ -1373,6 +1373,45 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+@@ -1373,6 +1373,47 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
              (step < 0 && (char *)start - (char *)base < -step) ||
              step == 0)
              break;
@@ -44,8 +44,10 @@ index b2df50a..b002c99 100644
 +            {
 +                if (step > 0)
 +                {
-+                    if (addr + region_size + align_mask > (mach_vm_address_t)(ULONG_PTR)end) break;
-+                    next = ROUND_ADDR( (char *)(ULONG_PTR)(addr + region_size + align_mask), align_mask );
++                    mach_vm_address_t aligned = (addr + region_size + align_mask) & ~(mach_vm_address_t)align_mask;
++
++                    if (aligned + size > (mach_vm_address_t)(ULONG_PTR)end) break;
++                    next = (char *)(ULONG_PTR)aligned;
 +                }
 +                else
 +                {
