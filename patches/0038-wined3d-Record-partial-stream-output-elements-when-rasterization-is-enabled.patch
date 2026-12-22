@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5eb840e27991c64faf52071173b8883d9f51b2d8 Mon Sep 17 00:00:00 2001
 From: startergo <startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 19:34:35 +0000
 Subject: [PATCH] wined3d: Record partial stream output elements when
@@ -16,11 +16,11 @@ fragment shader does not have to consume, and record them.
 
 3DMark Vantage simulates its cloth and particles this way.
 ---
- dlls/wined3d/glsl_shader.c | 61 ++++++++++++++++++++++++++++++++------
- 1 file changed, 52 insertions(+), 9 deletions(-)
+ dlls/wined3d/glsl_shader.c | 62 ++++++++++++++++++++++++++++++++------
+ 1 file changed, 53 insertions(+), 9 deletions(-)
 
 diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
-index dfb3e13..14ddbbd 100644
+index dfb3e13..7ea15fd 100644
 --- a/dlls/wined3d/glsl_shader.c
 +++ b/dlls/wined3d/glsl_shader.c
 @@ -1098,15 +1098,11 @@ static BOOL shader_glsl_generate_transform_feedback_varyings(struct wined3d_stri
@@ -44,7 +44,7 @@ index dfb3e13..14ddbbd 100644
                          register_idx, component_idx, component_idx + e->component_count - 1);
                  append_transform_feedback_varying(varyings, &count, &strings, &length, buffer);
              }
-@@ -7652,18 +7648,63 @@ static void shader_glsl_generate_stream_output_setup(struct wined3d_string_buffe
+@@ -7652,18 +7648,64 @@ static void shader_glsl_generate_stream_output_setup(struct wined3d_string_buffe
      shader_addline(buffer, "}\n");
  }
  
@@ -96,7 +96,8 @@ index dfb3e13..14ddbbd 100644
      struct wined3d_string_buffer *buffer = &priv->shader_buffer;
 +    BOOL stream_output;
 +
-+    stream_output = shader->reg_maps.shader_version.type == WINED3D_SHADER_TYPE_GEOMETRY && shader->u.gs.so_desc;
++    stream_output = shader->reg_maps.shader_version.type == WINED3D_SHADER_TYPE_GEOMETRY && shader->u.gs.so_desc
++            && shader->u.gs.so_desc->rasterizer_stream_idx != WINED3D_NO_RASTERIZER_STREAM;
  
      if (rasterizer_setup)
          input_count = min(vec4_varyings(4, gl_info), input_count);
@@ -108,7 +109,7 @@ index dfb3e13..14ddbbd 100644
  
      shader_addline(buffer, "void setup_%s_output(in vec4 outputs[%u])\n{\n",
              prefix, shader->limits->packed_output);
-@@ -7674,6 +7715,8 @@ static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
+@@ -7674,6 +7716,8 @@ static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
      else
          shader_glsl_setup_sm4_shader_output(priv, input_count, &shader->output_signature,
                  &shader->reg_maps, "shader_out", rasterizer_setup);
