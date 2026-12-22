@@ -1,0 +1,108 @@
+From 1699f339bf15b7de761c07a09e95749af819c3e2 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:25:13 +0000
+Subject: [PATCH 1/2] wined3d: Link an empty fragment shader for shader model
+ 4+ draws without a pixel shader.
+
+Apple's GL returns GL_INVALID_OPERATION for draws with a program that has
+no fragment shader, which Direct3D 10 depth-only passes use.
+---
+ dlls/wined3d/glsl_shader.c | 47 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
+index bf1db69..dfb3e13 100644
+--- a/dlls/wined3d/glsl_shader.c
++++ b/dlls/wined3d/glsl_shader.c
+@@ -140,6 +140,11 @@ struct shader_glsl_priv
+     struct wine_rb_tree ffp_vertex_shaders;
+     struct wine_rb_tree ffp_fragment_shaders;
+     BOOL legacy_lighting;
++
++    /* Empty fragment shader for shader model 4+ draws without a pixel
++     * shader. */
++    GLuint null_fragment_shader;
++    struct list null_fragment_shader_programs;
+ };
+ 
+ struct glsl_vs_program
+@@ -10168,6 +10173,24 @@ static GLuint shader_glsl_generate_ffp_fragment_shader(struct shader_glsl_priv *
+     return shader_id;
+ }
+ 
++static GLuint shader_glsl_get_null_fragment_shader(struct shader_glsl_priv *priv,
++        const struct wined3d_gl_info *gl_info)
++{
++    struct wined3d_string_buffer *buffer;
++
++    if (priv->null_fragment_shader)
++        return priv->null_fragment_shader;
++
++    buffer = string_buffer_get(&priv->string_buffers);
++    shader_glsl_add_version_declaration(buffer, gl_info);
++    shader_addline(buffer, "void main()\n{\n}\n");
++    priv->null_fragment_shader = GL_EXTCALL(glCreateShader(GL_FRAGMENT_SHADER));
++    shader_glsl_compile(gl_info, priv->null_fragment_shader, buffer->buffer);
++    string_buffer_release(&priv->string_buffers, buffer);
++
++    return priv->null_fragment_shader;
++}
++
+ static struct glsl_ffp_vertex_shader *shader_glsl_find_ffp_vertex_shader(struct shader_glsl_priv *priv,
+         const struct wined3d_gl_info *gl_info, const struct wined3d_ffp_vs_settings *settings)
+ {
+@@ -10600,6 +10623,14 @@ static void set_glsl_shader_program(const struct wined3d_context_gl *context_gl,
+         ps_id = ffp_shader->id;
+         ps_list = &ffp_shader->linked_programs;
+     }
++    else if (vshader && vshader->reg_maps.shader_version.major >= 4)
++    {
++        /* Direct3D 10+ allows drawing without a pixel shader, e.g. for
++         * depth-only passes. Some GL implementations (e.g. Apple's) refuse
++         * to draw with a program that has no fragment shader. */
++        ps_id = shader_glsl_get_null_fragment_shader(priv, gl_info);
++        ps_list = &priv->null_fragment_shader_programs;
++    }
+ 
+     key.vs_id = vs_id;
+     key.hs_id = hs_id;
+@@ -10872,7 +10903,7 @@ static void set_glsl_shader_program(const struct wined3d_context_gl *context_gl,
+             shader_glsl_load_program_resources(context_gl, priv, program_id, pshader);
+             shader_glsl_load_images(gl_info, priv, program_id, &pshader->reg_maps);
+         }
+-        else
++        else if (ps_id != priv->null_fragment_shader)
+         {
+             entry->constant_update_mask |= WINED3D_SHADER_CONST_FFP_PS;
+ 
+@@ -11321,6 +11352,7 @@ static HRESULT shader_glsl_alloc(struct wined3d_device *device, const struct win
+     }
+ 
+     string_buffer_list_init(&priv->string_buffers);
++    list_init(&priv->null_fragment_shader_programs);
+ 
+     if (!(vertex_priv = vertex_pipe->vp_alloc(&glsl_shader_backend, priv)))
+     {
+@@ -11390,6 +11422,19 @@ static void shader_glsl_free(struct wined3d_device *device, struct wined3d_conte
+ {
+     struct shader_glsl_priv *priv = device->shader_priv;
+ 
++    if (priv->null_fragment_shader)
++    {
++        const struct wined3d_gl_info *gl_info = wined3d_context_gl(context)->gl_info;
++        struct glsl_shader_prog_link *entry, *entry2;
++
++        LIST_FOR_EACH_ENTRY_SAFE(entry, entry2, &priv->null_fragment_shader_programs,
++                struct glsl_shader_prog_link, ps.shader_entry)
++        {
++            delete_glsl_program_entry(priv, gl_info, entry);
++        }
++        GL_EXTCALL(glDeleteShader(priv->null_fragment_shader));
++    }
++
+     wine_rb_destroy(&priv->program_lookup, NULL, NULL);
+     constant_free(&priv->pconst_heap);
+     constant_free(&priv->vconst_heap);
+-- 
+2.43.0
+
