@@ -1,4 +1,4 @@
-From 907081c7fb0e68e7b84e456f700df95d9685fe97 Mon Sep 17 00:00:00 2001
+From 9962a5508c4f9ec2e2e55c813948ccc44d0dad0d Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 12:20:14 +0000
 Subject: [PATCH] wined3d: Take a domain shader uniform block for packed ld
@@ -6,28 +6,32 @@ Subject: [PATCH] wined3d: Take a domain shader uniform block for packed ld
 
 Apple's GL on Radeon HD 5000 GPUs has 14 uniform blocks for each of the 5
 graphics stages and exactly 70 uniform buffer bindings, so the ld buffer
-from the previous patch never got a binding and stayed disabled.
+from the previous patch never got a binding and stayed disabled. Without
+ARB_compute_shader the GLSL backend stays below shader model 5, so no
+Direct3D domain shader can use that slot.
 ---
- dlls/wined3d/adapter_gl.c | 12 +++++++++++-
- 1 file changed, 11 insertions(+), 1 deletion(-)
+ dlls/wined3d/adapter_gl.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/wined3d/adapter_gl.c b/dlls/wined3d/adapter_gl.c
-index e89b86a..9aad0d8 100644
+index e89b86a..dffa4b3 100644
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
-@@ -3145,10 +3145,20 @@ static void wined3d_adapter_init_limits(struct wined3d_gl_info *gl_info)
+@@ -3145,10 +3145,22 @@ static void wined3d_adapter_init_limits(struct wined3d_gl_info *gl_info)
          TRACE("Max uniform buffer bindings: %d.\n", gl_max);
  
          /* One more binding, after the ranges of all shader stages, for
 -         * packed ld-only resources. */
 +         * packed ld-only resources. Some implementations (e.g. Apple's on
 +         * Radeon HD 5000 GPUs: 14 blocks for each of 5 stages, 70 bindings)
-+         * have no binding to spare. Domain shaders using all 14 constant
-+         * buffers are rare, so take the last domain shader slot then. */
++         * have no binding to spare. Without ARB_compute_shader the GLSL
++         * backend doesn't reach shader model 5, so Direct3D domain shaders
++         * are never used, and the last domain shader slot can be taken. */
          gl_info->limits.ld_buffer_binding = 0;
          for (i = 0; i < WINED3D_SHADER_TYPE_COUNT; ++i)
              gl_info->limits.ld_buffer_binding += gl_info->limits.uniform_blocks[i];
-+        if (gl_info->limits.ld_buffer_binding >= gl_max && gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN])
++        if (gl_info->limits.ld_buffer_binding >= gl_max && !gl_info->supported[ARB_COMPUTE_SHADER]
++                && gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN])
 +        {
 +            --gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN];
 +            --gl_info->limits.ld_buffer_binding;
