@@ -1,4 +1,4 @@
-From 9962a5508c4f9ec2e2e55c813948ccc44d0dad0d Mon Sep 17 00:00:00 2001
+From c5d578f419b7f27101d424107e3cf6d8e24e85fd Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 12:20:14 +0000
 Subject: [PATCH] wined3d: Take a domain shader uniform block for packed ld
@@ -10,14 +10,14 @@ from the previous patch never got a binding and stayed disabled. Without
 ARB_compute_shader the GLSL backend stays below shader model 5, so no
 Direct3D domain shader can use that slot.
 ---
- dlls/wined3d/adapter_gl.c | 14 +++++++++++++-
- 1 file changed, 13 insertions(+), 1 deletion(-)
+ dlls/wined3d/adapter_gl.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/wined3d/adapter_gl.c b/dlls/wined3d/adapter_gl.c
-index e89b86a..dffa4b3 100644
+index e89b86a..2f000d3 100644
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
-@@ -3145,10 +3145,22 @@ static void wined3d_adapter_init_limits(struct wined3d_gl_info *gl_info)
+@@ -3145,10 +3145,25 @@ static void wined3d_adapter_init_limits(struct wined3d_gl_info *gl_info)
          TRACE("Max uniform buffer bindings: %d.\n", gl_max);
  
          /* One more binding, after the ranges of all shader stages, for
@@ -33,10 +33,13 @@ index e89b86a..dffa4b3 100644
 +        if (gl_info->limits.ld_buffer_binding >= gl_max && !gl_info->supported[ARB_COMPUTE_SHADER]
 +                && gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN])
 +        {
-+            --gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN];
-+            --gl_info->limits.ld_buffer_binding;
-+            TRACE("Using domain shader uniform block %u for packed ld resources.\n",
-+                    gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN]);
++            unsigned int count = min(gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN],
++                    gl_info->limits.ld_buffer_binding - gl_max + 1);
++
++            gl_info->limits.uniform_blocks[WINED3D_SHADER_TYPE_DOMAIN] -= count;
++            gl_info->limits.ld_buffer_binding -= count;
++            TRACE("Took %u domain shader uniform blocks, ld buffer binding %u.\n",
++                    count, gl_info->limits.ld_buffer_binding);
 +        }
          if (gl_info->limits.ld_buffer_binding < gl_max)
          {
