@@ -1,4 +1,4 @@
-From 63b01c4b78b1faf8b59e90e8ea6b786a61a605cd Mon Sep 17 00:00:00 2001
+From a71fb8dfbc9f2813368e66bf3e902369afbda5a2 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 09:35:19 +0000
 Subject: [PATCH] wined3d: Read ld-only 1D textures from a uniform buffer when
@@ -11,13 +11,13 @@ on the GPU into one uniform buffer, only when their contents change, and
 read them from there so the remaining textures fit.
 ---
  dlls/wined3d/adapter_gl.c      |  19 +++++
- dlls/wined3d/context_gl.c      | 129 ++++++++++++++++++++++++++++++++-
- dlls/wined3d/glsl_shader.c     |  65 ++++++++++++++++-
- dlls/wined3d/shader.c          |  70 ++++++++++++++++++
+ dlls/wined3d/context_gl.c      | 133 ++++++++++++++++++++++++++++++++-
+ dlls/wined3d/glsl_shader.c     |  68 ++++++++++++++++-
+ dlls/wined3d/shader.c          |  70 +++++++++++++++++
  dlls/wined3d/texture.c         |  16 ++++
  dlls/wined3d/wined3d_gl.h      |  16 ++++
  dlls/wined3d/wined3d_private.h |   6 ++
- 7 files changed, 319 insertions(+), 2 deletions(-)
+ 7 files changed, 326 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/wined3d/adapter_gl.c b/dlls/wined3d/adapter_gl.c
 index 9503780..e89b86a 100644
@@ -64,7 +64,7 @@ index 9503780..e89b86a 100644
      d3d_info->emulated_flatshading = vertex_caps.emulated_flatshading;
      d3d_info->ffp_alpha_test = !!gl_info->supported[WINED3D_GL_LEGACY_CONTEXT];
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index c420356..5411e7b 100644
+index c420356..723ccbc 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -1373,6 +1373,8 @@ static void wined3d_context_gl_cleanup(struct wined3d_context_gl *context_gl)
@@ -76,12 +76,12 @@ index c420356..5411e7b 100644
  
          for (i = 0; i < context_gl->free_pipeline_statistics_query_count; ++i)
          {
-@@ -3694,6 +3696,128 @@ void context_state_drawbuf(struct wined3d_context *context, const struct wined3d
+@@ -3694,6 +3696,132 @@ void context_state_drawbuf(struct wined3d_context *context, const struct wined3d
      }
  }
  
-+/* Copy the most detailed level of each packed ld-only resource of "shader"
-+ * into the context's ld buffer, see shader_pack_ld_resources(). The copy
++/* Copy the levels of each packed ld-only resource of "shader" into the
++ * context's ld buffer, see shader_pack_ld_resources(). The copy
 + * stays on the GPU and is only redone when a texture's contents or the bound
 + * views change. "unit" is a texture unit the caller rebinds afterwards. */
 +static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *context_gl,
@@ -90,7 +90,7 @@ index c420356..5411e7b 100644
 +    const struct wined3d_shader_reg_maps *reg_maps = &shader->reg_maps;
 +    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
 +    struct wined3d_ld_buffer_entry entries[WINED3D_MAX_PACKED_LD_RESOURCES];
-+    unsigned int i, first, size, offset, width, level, resource_idx;
++    unsigned int i, l, first, size, offset, total, level, level_count, resource_idx;
 +    uint32_t header[WINED3D_MAX_PACKED_LD_RESOURCES][4];
 +    struct wined3d_shader_resource_view_gl *view_gl;
 +    enum wined3d_shader_type shader_type;
@@ -139,15 +139,16 @@ index c420356..5411e7b 100644
 +        view_gl = wined3d_shader_resource_view_gl(view);
 +        texture_gl = wined3d_texture_gl(texture_from_resource(view->resource));
 +
-+        width = wined3d_texture_get_level_width(&texture_gl->t, view->desc.u.texture.level_idx);
-+        if (width > size - offset)
++        level_count = view->desc.u.texture.level_count;
++        for (l = 0, total = 0; l < level_count; ++l)
++            total += wined3d_texture_get_level_width(&texture_gl->t, view->desc.u.texture.level_idx + l);
++        if (total > size - offset)
 +        {
++            /* Leave the header zero, so that reads return 0. */
 +            FIXME("Not enough room for %u texels of resource %u, %u used of %u.\n",
-+                    width, reg_maps->sampler_map.entries[first + i].resource_idx, offset, size);
-+            width = size - offset;
-+        }
-+        if (!width)
++                    total, reg_maps->sampler_map.entries[first + i].resource_idx, offset, size);
 +            continue;
++        }
 +
 +        if (view_gl->gl_view.name)
 +        {
@@ -160,6 +161,12 @@ index c420356..5411e7b 100644
 +            target = texture_gl->target;
 +            level = view->desc.u.texture.level_idx;
 +            wined3d_texture_gl_bind(texture_gl, context_gl, TRUE);
++        }
++
++        if (target != GL_TEXTURE_1D)
++        {
++            FIXME("Unhandled target %#x.\n", target);
++            continue;
 +        }
 +
 +        switch (entries[i].data_type)
@@ -178,19 +185,16 @@ index c420356..5411e7b 100644
 +                break;
 +        }
 +
-+        if (target == GL_TEXTURE_1D)
++        header[i][0] = offset;
++        header[i][1] = wined3d_texture_get_level_width(&texture_gl->t, view->desc.u.texture.level_idx);
++        header[i][2] = level_count;
++        for (l = 0; l < level_count; ++l)
 +        {
-+            gl_info->gl_ops.gl.p_glGetTexImage(target, level, format, type,
++            gl_info->gl_ops.gl.p_glGetTexImage(target, level + l, format, type,
 +                    (void *)(ULONG_PTR)(offset * 4 * sizeof(uint32_t)));
-+            checkGLcall("glGetTexImage");
-+            header[i][0] = offset;
-+            header[i][1] = width;
-+            offset += width;
++            offset += wined3d_texture_get_level_width(&texture_gl->t, view->desc.u.texture.level_idx + l);
 +        }
-+        else
-+        {
-+            FIXME("Unhandled target %#x.\n", target);
-+        }
++        checkGLcall("glGetTexImage");
 +    }
 +    wined3d_context_gl_bind_bo(context_gl, GL_PIXEL_PACK_BUFFER, 0);
 +
@@ -205,7 +209,7 @@ index c420356..5411e7b 100644
  static void wined3d_context_gl_bind_shader_resources(struct wined3d_context_gl *context_gl,
          const struct wined3d_state *state, enum wined3d_shader_type shader_type)
  {
-@@ -3742,7 +3866,10 @@ static void wined3d_context_gl_bind_shader_resources(struct wined3d_context_gl *
+@@ -3742,7 +3870,10 @@ static void wined3d_context_gl_bind_shader_resources(struct wined3d_context_gl *
      tex_unit_map = wined3d_context_gl_get_tex_unit_mapping(context_gl,
              &shader->reg_maps.shader_version, &base, &count);
  
@@ -218,7 +222,7 @@ index c420356..5411e7b 100644
          FIXME("Shader %p needs %u samplers, but only %u are supported.\n",
                  shader, shader_sampler_count, count);
 diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
-index 7146417..58b70a5 100644
+index 7146417..bf1db69 100644
 --- a/dlls/wined3d/glsl_shader.c
 +++ b/dlls/wined3d/glsl_shader.c
 @@ -863,6 +863,13 @@ static void shader_glsl_init_uniform_block_bindings(const struct wined3d_gl_info
@@ -235,13 +239,14 @@ index 7146417..58b70a5 100644
      checkGLcall("glUniformBlockBinding");
      string_buffer_release(&priv->string_buffers, name);
  }
-@@ -2513,8 +2520,24 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
+@@ -2513,8 +2520,28 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
          }
      }
  
 +    /* Declare the uniform buffer that holds packed ld-only resources. The
-+     * first WINED3D_MAX_PACKED_LD_RESOURCES elements give the offset and
-+     * width of each resource, the texels follow. */
++     * first WINED3D_MAX_PACKED_LD_RESOURCES elements give the offset, the
++     * width of the first level and the level count of each resource. The
++     * texels of all the levels follow. */
 +    if (reg_maps->packed_ld_count)
 +    {
 +        shader_addline(buffer, "layout(std140");
@@ -249,9 +254,12 @@ index 7146417..58b70a5 100644
 +            shader_addline(buffer, ", binding = %u", gl_info->limits.ld_buffer_binding);
 +        shader_addline(buffer, ") uniform block_%s_ldbuf { uvec4 %s_ldbuf[%u]; };\n",
 +                prefix, prefix, gl_info->limits.ld_buffer_size);
-+        shader_addline(buffer, "uvec4 %s_ldbuf_fetch(int r, int x)\n{\n", prefix);
++        shader_addline(buffer, "uvec4 %s_ldbuf_fetch(int r, int x, int l)\n{\n", prefix);
 +        shader_addline(buffer, "    uvec4 h = %s_ldbuf[r];\n", prefix);
-+        shader_addline(buffer, "    return x >= 0 && uint(x) < h.y ? %s_ldbuf[int(h.x) + x] : uvec4(0u);\n}\n",
++        shader_addline(buffer, "    uint o = h.x, w = h.y;\n");
++        shader_addline(buffer, "    if (l < 0 || uint(l) >= h.z) return uvec4(0u);\n");
++        shader_addline(buffer, "    for (int i = 0; i < l; ++i) { o += w; w = max(w >> 1u, 1u); }\n");
++        shader_addline(buffer, "    return x >= 0 && uint(x) < w ? %s_ldbuf[int(o) + x] : uvec4(0u);\n}\n",
 +                prefix);
 +    }
 +
@@ -261,15 +269,14 @@ index 7146417..58b70a5 100644
      {
          struct wined3d_shader_sampler_map_entry *entry;
          const char *sampler_type_prefix, *sampler_type;
-@@ -6246,6 +6269,38 @@ static void shader_glsl_interpolate(const struct wined3d_shader_instruction *ins
+@@ -6246,6 +6273,37 @@ static void shader_glsl_interpolate(const struct wined3d_shader_instruction *ins
              input->reg.idx[0].offset, sample_param.param_str, dst_swizzle);
  }
  
-+/* Read texel "coord" of the packed ld-only resource "packed_idx", see
-+ * shader_pack_ld_resources(). Only the most detailed level of the view is
-+ * available. */
++/* Read texel "coord" of level "lod" of the packed ld-only resource
++ * "packed_idx", see shader_pack_ld_resources(). */
 +static void shader_glsl_ld_packed(const struct wined3d_shader_instruction *ins, unsigned int packed_idx,
-+        const struct glsl_sample_function *sample_function, const char *coord)
++        const struct glsl_sample_function *sample_function, const char *coord, const char *lod)
 +{
 +    const char *prefix = shader_glsl_get_prefix(ins->ctx->reg_maps->shader_version.type);
 +    struct wined3d_string_buffer *buffer = ins->ctx->buffer;
@@ -294,20 +301,20 @@ index 7146417..58b70a5 100644
 +    shader_addline(buffer, "%s(%s_ldbuf_fetch(%u, int(%s)", conversion, prefix, packed_idx, coord);
 +    if (wined3d_shader_instruction_has_texel_offset(ins))
 +        shader_addline(buffer, " + %d", ins->texel_offset.u);
-+    shader_addline(buffer, "))%s);\n", dst_swizzle);
++    shader_addline(buffer, ", int(%s)))%s);\n", lod, dst_swizzle);
 +}
 +
  static void shader_glsl_ld(const struct wined3d_shader_instruction *ins)
  {
      struct glsl_src_param coord_param, lod_param, sample_param, offset_param;
-@@ -6281,6 +6336,14 @@ static void shader_glsl_ld(const struct wined3d_shader_instruction *ins)
+@@ -6281,6 +6339,14 @@ static void shader_glsl_ld(const struct wined3d_shader_instruction *ins)
      shader_glsl_add_src_param(ins, &ins->src[0], WINED3DSP_WRITEMASK_3, &lod_param);
      sampler_bind_idx = shader_glsl_find_sampler(&reg_maps->sampler_map, resource_idx, sampler_idx);
  
 +    if (sampler_bind_idx != ~0u && sampler_bind_idx >= reg_maps->sampler_map.count - reg_maps->packed_ld_count)
 +    {
 +        shader_glsl_ld_packed(ins, sampler_bind_idx - (reg_maps->sampler_map.count - reg_maps->packed_ld_count),
-+                &sample_function, coord_param.param_str);
++                &sample_function, coord_param.param_str, lod_param.param_str);
 +        shader_glsl_release_sample_function(ins->ctx, &sample_function);
 +        return;
 +    }
@@ -316,7 +323,7 @@ index 7146417..58b70a5 100644
      {
          shader_glsl_add_offset_immdata_param(ins->ctx, &ins->texel_offset,
 diff --git a/dlls/wined3d/shader.c b/dlls/wined3d/shader.c
-index 3e97493..0dbd75e 100644
+index 3e97493..a740f85 100644
 --- a/dlls/wined3d/shader.c
 +++ b/dlls/wined3d/shader.c
 @@ -1000,6 +1000,67 @@ static HRESULT shader_scan_output_signature(struct wined3d_shader *shader)
@@ -391,7 +398,7 @@ index 3e97493..0dbd75e 100644
      struct wined3d_shader_version shader_version;
      struct wined3d_shader_phase *phase = NULL;
      const DWORD *ptr, *prev_ins, *current_ins;
-+    uint32_t non_ld_resources[MAX_SHADER_RESOURCE_VIEWS / 32] = {0};
++    uint32_t non_ld_resources[WINED3D_BITMAP_SIZE(MAX_SHADER_RESOURCE_VIEWS)] = {0};
      void *fe_data = shader->frontend_data;
      unsigned int i;
      HRESULT hr;
