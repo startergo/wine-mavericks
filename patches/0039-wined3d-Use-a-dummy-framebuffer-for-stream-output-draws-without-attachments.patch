@@ -1,0 +1,136 @@
+From 17b74b827a65d4c1ecf36a0fc2c095af79b5d993 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:32:55 +0000
+Subject: [PATCH] wined3d: Use a dummy framebuffer for stream output draws
+ without attachments.
+
+Without ARB_framebuffer_no_attachments (macOS GL 4.1), draws with no render
+target and no depth/stencil view were skipped. Direct3D 10 applications run
+stream output passes that way with rasterization still enabled for the
+geometry shader, so the stream output buffers were never written.
+
+For such draws bind a complete framebuffer with a 1x1 colour renderbuffer and
+enable rasterizer discard, which leaves nothing visible to the application.
+Count the draws that are still skipped instead of printing a FIXME for each.
+---
+ dlls/wined3d/context_gl.c | 65 +++++++++++++++++++++++++++++++++++++--
+ dlls/wined3d/wined3d_gl.h |  4 +++
+ 2 files changed, 66 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
+index dceb0fe..6ce5e46 100644
+--- a/dlls/wined3d/context_gl.c
++++ b/dlls/wined3d/context_gl.c
+@@ -1375,6 +1375,10 @@ static void wined3d_context_gl_cleanup(struct wined3d_context_gl *context_gl)
+             GL_EXTCALL(glDeleteBuffers(1, &context_gl->blit_vbo));
+         if (context_gl->ld_buffer)
+             GL_EXTCALL(glDeleteBuffers(1, &context_gl->ld_buffer));
++        if (context_gl->dummy_fbo)
++            gl_info->fbo_ops.glDeleteFramebuffers(1, &context_gl->dummy_fbo);
++        if (context_gl->dummy_rb)
++            gl_info->fbo_ops.glDeleteRenderbuffers(1, &context_gl->dummy_rb);
+ 
+         for (i = 0; i < context_gl->free_pipeline_statistics_query_count; ++i)
+         {
+@@ -4241,6 +4245,46 @@ static void context_gl_load_stream_output_buffers(struct wined3d_context_gl *con
+     }
+ }
+ 
++/* Context activation is done by the caller. Without
++ * ARB_framebuffer_no_attachments a framebuffer with no attachments is
++ * incomplete, and draws to it fail. Stream output draws don't need
++ * rasterization when nothing is attached, so bind a complete framebuffer with
++ * a dummy attachment and discard rasterization instead. */
++static BOOL wined3d_context_gl_bind_dummy_fbo(struct wined3d_context_gl *context_gl)
++{
++    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
++
++    if (!context_gl->dummy_fbo)
++    {
++        GLenum status;
++
++        gl_info->fbo_ops.glGenRenderbuffers(1, &context_gl->dummy_rb);
++        gl_info->fbo_ops.glBindRenderbuffer(GL_RENDERBUFFER, context_gl->dummy_rb);
++        gl_info->fbo_ops.glRenderbufferStorage(GL_RENDERBUFFER, GL_R8, 1, 1);
++        gl_info->fbo_ops.glBindRenderbuffer(GL_RENDERBUFFER, 0);
++        gl_info->fbo_ops.glGenFramebuffers(1, &context_gl->dummy_fbo);
++        wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, context_gl->dummy_fbo);
++        gl_info->fbo_ops.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                GL_RENDERBUFFER, context_gl->dummy_rb);
++        checkGLcall("create dummy framebuffer");
++        if ((status = gl_info->fbo_ops.glCheckFramebufferStatus(GL_FRAMEBUFFER)) != GL_FRAMEBUFFER_COMPLETE)
++        {
++            ERR("Dummy framebuffer is incomplete, status %#x.\n", status);
++            wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, 0);
++            gl_info->fbo_ops.glDeleteFramebuffers(1, &context_gl->dummy_fbo);
++            gl_info->fbo_ops.glDeleteRenderbuffers(1, &context_gl->dummy_rb);
++            context_gl->dummy_fbo = context_gl->dummy_rb = 0;
++            context_invalidate_state(&context_gl->c, STATE_FRAMEBUFFER);
++            return FALSE;
++        }
++    }
++
++    wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, context_gl->dummy_fbo);
++    /* The next draw has to bind the real framebuffer again. */
++    context_invalidate_state(&context_gl->c, STATE_FRAMEBUFFER);
++    return TRUE;
++}
++
+ /* Context activation is done by the caller. */
+ static BOOL context_apply_draw_state(struct wined3d_context *context,
+         const struct wined3d_device *device, const struct wined3d_state *state, BOOL indexed)
+@@ -4256,9 +4300,15 @@ static BOOL context_apply_draw_state(struct wined3d_context *context,
+ 
+     if (!have_framebuffer_attachment(gl_info->limits.buffers, fb->render_targets, fb->depth_stencil))
+     {
+-        if (!gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS])
++        if (!gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS] && !use_transform_feedback(state))
+         {
+-            FIXME("OpenGL implementation does not support framebuffers with no attachments.\n");
++            static LONG skipped;
++            LONG count = InterlockedIncrement(&skipped);
++
++            if (!(count & (count - 1)))
++                FIXME("OpenGL implementation does not support framebuffers with no attachments, "
++                        "%ld draws skipped.\n", count);
++            WARN("No framebuffer attachments, skipping draw.\n");
+             return FALSE;
+         }
+     }
+@@ -4972,8 +5022,17 @@ void draw_primitive(struct wined3d_device *device, const struct wined3d_state *s
+     if (use_transform_feedback(state))
+     {
+         const struct wined3d_shader *shader = state->shader[WINED3D_SHADER_TYPE_GEOMETRY];
++        bool dummy_fbo = !gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS]
++                && !have_framebuffer_attachment(gl_info->limits.buffers, fb->render_targets, fb->depth_stencil);
++
++        if (dummy_fbo && !wined3d_context_gl_bind_dummy_fbo(context_gl))
++        {
++            context_release(context);
++            WARN("No framebuffer for stream output, skipping draw.\n");
++            return;
++        }
+ 
+-        if (is_rasterization_disabled(shader))
++        if (dummy_fbo || is_rasterization_disabled(shader))
+         {
+             glEnable(GL_RASTERIZER_DISCARD);
+             checkGLcall("enable rasterizer discard");
+diff --git a/dlls/wined3d/wined3d_gl.h b/dlls/wined3d/wined3d_gl.h
+index fb4ff8b..5944e52 100644
+--- a/dlls/wined3d/wined3d_gl.h
++++ b/dlls/wined3d/wined3d_gl.h
+@@ -697,6 +697,10 @@ struct wined3d_context_gl
+ 
+     GLuint blit_vbo;
+ 
++    /* Framebuffer with a 1x1 colour attachment, for stream output draws
++     * without attachments when ARB_framebuffer_no_attachments is missing. */
++    GLuint dummy_fbo, dummy_rb;
++
+     /* Uniform buffer for packed ld-only resources. */
+     GLuint ld_buffer;
+     struct wined3d_ld_buffer_entry
+-- 
+2.43.0
+
