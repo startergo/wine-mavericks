@@ -1,0 +1,38 @@
+From b2c97c8beea6a1d61508c5539aceedbce95e411c Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:50:18 +0000
+Subject: [PATCH] d3d11: Report CPU_LOCKABLE format support.
+
+Any format that can be used for a texture or buffer can be used for staging
+resources. 3DMark Vantage checks D3D10_FORMAT_SUPPORT_CPU_LOCKABLE for
+R32G32B32A32_FLOAT and aborts test 1 when it's missing.
+---
+ dlls/d3d11/device.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/d3d11/device.c b/dlls/d3d11/device.c
+index e15a601..58d7660 100644
+--- a/dlls/d3d11/device.c
++++ b/dlls/d3d11/device.c
+@@ -4702,12 +4702,18 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device5 *
+     if (feature_level < D3D_FEATURE_LEVEL_10_0)
+         *format_support &= ~D3D11_FORMAT_SUPPORT_BUFFER;
+ 
++    if (*format_support & D3D11_FORMAT_SUPPORT_BUFFER)
++        *format_support |= D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
++
+     if (*format_support & (D3D11_FORMAT_SUPPORT_TEXTURE1D
+             | D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_TEXTURE3D))
+     {
+         *format_support |= D3D11_FORMAT_SUPPORT_SHADER_LOAD;
+         *format_support |= D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+         *format_support |= D3D11_FORMAT_SUPPORT_TEXTURECUBE;
++        /* Any texture format can be used for staging resources. 3DMark Vantage
++         * requires this for R32G32B32A32_FLOAT. */
++        *format_support |= D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
+ 
+         if (feature_level >= D3D_FEATURE_LEVEL_10_1)
+             *format_support |= D3D11_FORMAT_SUPPORT_SHADER_GATHER;
+-- 
+2.43.0
+
