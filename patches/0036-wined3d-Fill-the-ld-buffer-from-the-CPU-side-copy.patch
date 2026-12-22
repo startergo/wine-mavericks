@@ -1,22 +1,22 @@
-From 26546a1e90b83595b4e3bc7e84e029bb2ac38140 Mon Sep 17 00:00:00 2001
+From 582362ae59408bdbe1663523edb752811acd7ec6 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 13:25:13 +0000
-Subject: [PATCH 2/2] wined3d: Fill the ld buffer from the CPU-side copy of
- packed resources.
+Subject: [PATCH] wined3d: Fill the ld buffer from the CPU-side copy of packed
+ resources.
 
 Reading dynamic lookup textures back from the GPU stalled every frame
 (about one frame per 10-20 seconds in 3DMark Vantage on the Mavericks VM).
 Copy them from system memory or their buffer object instead, and only
 load them into GL textures when a GPU readback is still needed.
 ---
- dlls/wined3d/context_gl.c | 126 +++++++++++++++++++++++++++++++++++---
- 1 file changed, 118 insertions(+), 8 deletions(-)
+ dlls/wined3d/context_gl.c | 131 +++++++++++++++++++++++++++++++++++---
+ 1 file changed, 123 insertions(+), 8 deletions(-)
 
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 723ccbc..e12ce6c 100644
+index 723ccbc..4c814ee 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
-@@ -3696,6 +3696,84 @@ void context_state_drawbuf(struct wined3d_context *context, const struct wined3d
+@@ -3696,6 +3696,89 @@ void context_state_drawbuf(struct wined3d_context *context, const struct wined3d
      }
  }
  
@@ -31,7 +31,7 @@ index 723ccbc..e12ce6c 100644
 +    const DWORD sizes[] = {format->red_size, format->green_size, format->blue_size, format->alpha_size};
 +    const DWORD offsets[] = {format->red_offset, format->green_offset, format->blue_offset, format->alpha_offset};
 +    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
-+    uint32_t locations, *texels, one;
++    uint32_t locations, *texels = NULL, one;
 +    struct wined3d_bo_address addr;
 +    unsigned int i, c;
 +    const BYTE *src;
@@ -68,15 +68,20 @@ index 723ccbc..e12ce6c 100644
 +        return true;
 +    }
 +
-+    if (!(src = wined3d_context_map_bo_address(&context_gl->c, &addr, width * format->byte_count, WINED3D_MAP_READ)))
++    if (!rgba && !(texels = malloc(width * 16)))
 +        return false;
++    if (!(src = wined3d_context_map_bo_address(&context_gl->c, &addr, width * format->byte_count, WINED3D_MAP_READ)))
++    {
++        free(texels);
++        return false;
++    }
 +
 +    GL_EXTCALL(glBindBuffer(GL_UNIFORM_BUFFER, context_gl->ld_buffer));
 +    if (rgba)
 +    {
 +        GL_EXTCALL(glBufferSubData(GL_UNIFORM_BUFFER, offset * 16, width * 16, src));
 +    }
-+    else if ((texels = malloc(width * 16)))
++    else
 +    {
 +        one = (data_type == WINED3D_DATA_INT || data_type == WINED3D_DATA_UINT) ? 1 : 0x3f800000;
 +        for (i = 0; i < width; ++i)
@@ -95,13 +100,13 @@ index 723ccbc..e12ce6c 100644
 +    wined3d_context_unmap_bo_address(&context_gl->c, &addr, 0, NULL);
 +    checkGLcall("copy ld level");
 +
-+    return !!src;
++    return true;
 +}
 +
  /* Copy the levels of each packed ld-only resource of "shader" into the
   * context's ld buffer, see shader_pack_ld_resources(). The copy
   * stays on the GPU and is only redone when a texture's contents or the bound
-@@ -3706,7 +3784,7 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3706,7 +3789,7 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
      const struct wined3d_shader_reg_maps *reg_maps = &shader->reg_maps;
      const struct wined3d_gl_info *gl_info = context_gl->gl_info;
      struct wined3d_ld_buffer_entry entries[WINED3D_MAX_PACKED_LD_RESOURCES];
@@ -110,7 +115,7 @@ index 723ccbc..e12ce6c 100644
      uint32_t header[WINED3D_MAX_PACKED_LD_RESOURCES][4];
      struct wined3d_shader_resource_view_gl *view_gl;
      enum wined3d_shader_type shader_type;
-@@ -3745,8 +3823,6 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3745,8 +3828,6 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
      }
  
      memset(header, 0, sizeof(header));
@@ -119,7 +124,7 @@ index 723ccbc..e12ce6c 100644
      offset = WINED3D_MAX_PACKED_LD_RESOURCES;
      for (i = 0; i < reg_maps->packed_ld_count; ++i)
      {
-@@ -3766,6 +3842,40 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3766,6 +3847,40 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
              continue;
          }
  
@@ -160,7 +165,7 @@ index 723ccbc..e12ce6c 100644
          if (view_gl->gl_view.name)
          {
              target = view_gl->gl_view.target;
-@@ -3782,6 +3892,7 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3782,6 +3897,7 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
          if (target != GL_TEXTURE_1D)
          {
              FIXME("Unhandled target %#x.\n", target);
@@ -168,7 +173,7 @@ index 723ccbc..e12ce6c 100644
              continue;
          }
  
-@@ -3801,9 +3912,6 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3801,9 +3917,6 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
                  break;
          }
  
@@ -178,7 +183,7 @@ index 723ccbc..e12ce6c 100644
          for (l = 0; l < level_count; ++l)
          {
              gl_info->gl_ops.gl.p_glGetTexImage(target, level + l, format, type,
-@@ -3811,8 +3919,8 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3811,8 +3924,8 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
              offset += wined3d_texture_get_level_width(&texture_gl->t, view->desc.u.texture.level_idx + l);
          }
          checkGLcall("glGetTexImage");
@@ -188,7 +193,7 @@ index 723ccbc..e12ce6c 100644
  
      GL_EXTCALL(glBindBuffer(GL_UNIFORM_BUFFER, context_gl->ld_buffer));
      GL_EXTCALL(glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(header), header));
-@@ -4028,7 +4136,9 @@ static void context_gl_load_shader_resources(struct wined3d_context_gl *context_
+@@ -4028,7 +4141,9 @@ static void context_gl_load_shader_resources(struct wined3d_context_gl *context_
                  device_invalidate_state(context_gl->c.device, STATE_CONSTANT_BUFFER(i));
          }
  
