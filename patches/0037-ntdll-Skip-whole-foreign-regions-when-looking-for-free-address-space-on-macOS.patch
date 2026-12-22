@@ -1,0 +1,66 @@
+From a7b005a0ebeb04677a189cb38a41fa3058dc3577 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:29:24 +0000
+Subject: [PATCH] ntdll: Skip whole foreign regions when looking for free
+ address space on macOS.
+
+Memory without a view (mapped by system libraries or the GL driver) can fill
+large parts of the gaps between views in a 32-bit process. try_map_free_area()
+then made one mach_vm_map() call per 64 KB step across it. In 3DMark Vantage on
+macOS 10.9 this took about 94% of the render thread's time. Ask the kernel for
+the region in the way and jump past it instead.
+---
+ dlls/ntdll/unix/virtual.c | 37 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b2df50a..91b8998 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1373,6 +1373,43 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+             (step < 0 && (char *)start - (char *)base < -step) ||
+             step == 0)
+             break;
++#ifdef __APPLE__
++        /* Memory that has no view, e.g. mapped by system libraries or the
++         * GL driver, can fill large parts of the gaps between views. Skip
++         * past the whole region in the way instead of trying every
++         * granularity step inside it, which can take tens of thousands of
++         * system calls for one allocation in a 32-bit process. */
++        {
++            mach_vm_address_t addr = (mach_vm_address_t)(ULONG_PTR)start;
++            vm_region_basic_info_data_64_t info;
++            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++            mach_port_t dummy_object_name = MACH_PORT_NULL;
++            mach_vm_size_t region_size;
++            size_t align_mask = (step > 0 ? step : -step) - 1;
++            char *next;
++
++            if (!mach_vm_region( mach_task_self(), &addr, &region_size, VM_REGION_BASIC_INFO_64,
++                                 (vm_region_info_t)&info, &count, &dummy_object_name )
++                && addr < (mach_vm_address_t)(ULONG_PTR)((char *)start + size))
++            {
++                if (step > 0)
++                {
++                    if (addr + region_size + align_mask > (mach_vm_address_t)(ULONG_PTR)end) break;
++                    next = ROUND_ADDR( (char *)(ULONG_PTR)(addr + region_size + align_mask), align_mask );
++                }
++                else
++                {
++                    if (addr < (mach_vm_address_t)(ULONG_PTR)base + size) break;
++                    next = ROUND_ADDR( (char *)(ULONG_PTR)(addr - size), align_mask );
++                }
++                if (step > 0 ? next > (char *)start : next < (char *)start)
++                {
++                    start = next;
++                    continue;
++                }
++            }
++        }
++#endif
+         start = (char *)start + step;
+     }
+ 
+-- 
+2.43.0
+
