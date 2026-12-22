@@ -1,4 +1,4 @@
-From 536754e4a9fbf47133642b58769443cf7c2cb7b8 Mon Sep 17 00:00:00 2001
+From 17b74b827a65d4c1ecf36a0fc2c095af79b5d993 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 21:32:55 +0000
 Subject: [PATCH] wined3d: Use a dummy framebuffer for stream output draws
@@ -13,12 +13,12 @@ For such draws bind a complete framebuffer with a 1x1 colour renderbuffer and
 enable rasterizer discard, which leaves nothing visible to the application.
 Count the draws that are still skipped instead of printing a FIXME for each.
 ---
- dlls/wined3d/context_gl.c | 60 +++++++++++++++++++++++++++++++++++++--
+ dlls/wined3d/context_gl.c | 65 +++++++++++++++++++++++++++++++++++++--
  dlls/wined3d/wined3d_gl.h |  4 +++
- 2 files changed, 61 insertions(+), 3 deletions(-)
+ 2 files changed, 66 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index dceb0fe..1405e74 100644
+index dceb0fe..6ce5e46 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -1375,6 +1375,10 @@ static void wined3d_context_gl_cleanup(struct wined3d_context_gl *context_gl)
@@ -32,7 +32,7 @@ index dceb0fe..1405e74 100644
  
          for (i = 0; i < context_gl->free_pipeline_statistics_query_count; ++i)
          {
-@@ -4241,6 +4245,41 @@ static void context_gl_load_stream_output_buffers(struct wined3d_context_gl *con
+@@ -4241,6 +4245,46 @@ static void context_gl_load_stream_output_buffers(struct wined3d_context_gl *con
      }
  }
  
@@ -61,6 +61,11 @@ index dceb0fe..1405e74 100644
 +        if ((status = gl_info->fbo_ops.glCheckFramebufferStatus(GL_FRAMEBUFFER)) != GL_FRAMEBUFFER_COMPLETE)
 +        {
 +            ERR("Dummy framebuffer is incomplete, status %#x.\n", status);
++            wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, 0);
++            gl_info->fbo_ops.glDeleteFramebuffers(1, &context_gl->dummy_fbo);
++            gl_info->fbo_ops.glDeleteRenderbuffers(1, &context_gl->dummy_rb);
++            context_gl->dummy_fbo = context_gl->dummy_rb = 0;
++            context_invalidate_state(&context_gl->c, STATE_FRAMEBUFFER);
 +            return FALSE;
 +        }
 +    }
@@ -74,7 +79,7 @@ index dceb0fe..1405e74 100644
  /* Context activation is done by the caller. */
  static BOOL context_apply_draw_state(struct wined3d_context *context,
          const struct wined3d_device *device, const struct wined3d_state *state, BOOL indexed)
-@@ -4256,9 +4295,15 @@ static BOOL context_apply_draw_state(struct wined3d_context *context,
+@@ -4256,9 +4300,15 @@ static BOOL context_apply_draw_state(struct wined3d_context *context,
  
      if (!have_framebuffer_attachment(gl_info->limits.buffers, fb->render_targets, fb->depth_stencil))
      {
@@ -92,7 +97,7 @@ index dceb0fe..1405e74 100644
              return FALSE;
          }
      }
-@@ -4972,8 +5017,17 @@ void draw_primitive(struct wined3d_device *device, const struct wined3d_state *s
+@@ -4972,8 +5022,17 @@ void draw_primitive(struct wined3d_device *device, const struct wined3d_state *s
      if (use_transform_feedback(state))
      {
          const struct wined3d_shader *shader = state->shader[WINED3D_SHADER_TYPE_GEOMETRY];
