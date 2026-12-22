@@ -1,0 +1,123 @@
+From 5eb840e27991c64faf52071173b8883d9f51b2d8 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:34:35 +0000
+Subject: [PATCH] wined3d: Record partial stream output elements when
+ rasterization is enabled.
+
+shader_glsl_generate_transform_feedback_varyings() skips every element that
+does not cover a whole register unless rasterization is disabled, because
+the outputs then have to match the fragment shader's shader_in_out block.
+Direct3D 10 cannot disable rasterization in the declaration, so a float3
+position was never written there. If no whole register was left to record,
+stream output was turned off for the shader.
+
+Declare those elements as separate outputs next to the block, which the
+fragment shader does not have to consume, and record them.
+
+3DMark Vantage simulates its cloth and particles this way.
+---
+ dlls/wined3d/glsl_shader.c | 62 ++++++++++++++++++++++++++++++++------
+ 1 file changed, 53 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
+index dfb3e13..7ea15fd 100644
+--- a/dlls/wined3d/glsl_shader.c
++++ b/dlls/wined3d/glsl_shader.c
+@@ -1098,15 +1098,11 @@ static BOOL shader_glsl_generate_transform_feedback_varyings(struct wined3d_stri
+ 
+             if (component_idx || e->component_count != 4)
+             {
+-                if (so_desc->rasterizer_stream_idx != WINED3D_NO_RASTERIZER_STREAM)
+-                {
+-                    FIXME("Unsupported component range %u-%u.\n", component_idx, e->component_count);
+-                    append_transform_feedback_skip_components(varyings, &count,
+-                            &strings, &length, buffer, e->component_count);
+-                    continue;
+-                }
+-
+-                string_buffer_sprintf(buffer, "shader_in_out.reg%u_%u_%u",
++                /* When rasterization is enabled, the shader_in_out block has to match the
++                 * fragment shader's; shader_glsl_generate_partial_stream_output_setup()
++                 * declares separate outputs for these elements. */
++                string_buffer_sprintf(buffer, "%sreg%u_%u_%u",
++                        so_desc->rasterizer_stream_idx == WINED3D_NO_RASTERIZER_STREAM ? "shader_in_out." : "so_",
+                         register_idx, component_idx, component_idx + e->component_count - 1);
+                 append_transform_feedback_varying(varyings, &count, &strings, &length, buffer);
+             }
+@@ -7652,18 +7648,64 @@ static void shader_glsl_generate_stream_output_setup(struct wined3d_string_buffe
+     shader_addline(buffer, "}\n");
+ }
+ 
++/* Stream output elements which don't cover a whole register, for a shader which is
++ * also rasterized. The fragment shader has no matching inputs, which GLSL allows for
++ * outputs that are not part of an interface block. */
++static void shader_glsl_generate_partial_stream_output_setup(struct wined3d_string_buffer *buffer,
++        const struct wined3d_shader *shader, BOOL declaration)
++{
++    const struct wined3d_stream_output_desc *so_desc = shader->u.gs.so_desc;
++    unsigned int i, register_idx, component_idx;
++    char str_mask[6];
++
++    for (i = 0; i < so_desc->element_count; ++i)
++    {
++        const struct wined3d_stream_output_element *e = &so_desc->elements[i];
++
++        if (e->stream_idx || !e->semantic_name)
++            continue;
++        if (!shader_get_stream_output_register_info(shader, e, &register_idx, &component_idx))
++            continue;
++        if (!component_idx && e->component_count == 4)
++            continue;
++
++        if (declaration)
++        {
++            if (e->component_count == 1)
++                shader_addline(buffer, "out float");
++            else
++                shader_addline(buffer, "out vec%u", e->component_count);
++            shader_addline(buffer, " so_reg%u_%u_%u;\n",
++                    register_idx, component_idx, component_idx + e->component_count - 1);
++        }
++        else
++        {
++            shader_glsl_write_mask_to_str(wined3d_mask_from_size(e->component_count) << component_idx, str_mask);
++            shader_addline(buffer, "so_reg%u_%u_%u = outputs[%u]%s;\n",
++                    register_idx, component_idx, component_idx + e->component_count - 1,
++                    register_idx, str_mask);
++        }
++    }
++}
++
+ static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
+         const struct wined3d_shader *shader, unsigned int input_count,
+         const struct wined3d_gl_info *gl_info, BOOL rasterizer_setup, const uint32_t *interpolation_mode)
+ {
+     const char *prefix = shader_glsl_get_prefix(shader->reg_maps.shader_version.type);
+     struct wined3d_string_buffer *buffer = &priv->shader_buffer;
++    BOOL stream_output;
++
++    stream_output = shader->reg_maps.shader_version.type == WINED3D_SHADER_TYPE_GEOMETRY && shader->u.gs.so_desc
++            && shader->u.gs.so_desc->rasterizer_stream_idx != WINED3D_NO_RASTERIZER_STREAM;
+ 
+     if (rasterizer_setup)
+         input_count = min(vec4_varyings(4, gl_info), input_count);
+ 
+     if (input_count)
+         shader_glsl_declare_shader_outputs(gl_info, buffer, input_count, rasterizer_setup, interpolation_mode);
++    if (stream_output)
++        shader_glsl_generate_partial_stream_output_setup(buffer, shader, TRUE);
+ 
+     shader_addline(buffer, "void setup_%s_output(in vec4 outputs[%u])\n{\n",
+             prefix, shader->limits->packed_output);
+@@ -7674,6 +7716,8 @@ static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
+     else
+         shader_glsl_setup_sm4_shader_output(priv, input_count, &shader->output_signature,
+                 &shader->reg_maps, "shader_out", rasterizer_setup);
++    if (stream_output)
++        shader_glsl_generate_partial_stream_output_setup(buffer, shader, FALSE);
+ 
+     shader_addline(buffer, "}\n");
+ }
+-- 
+2.43.0
+
