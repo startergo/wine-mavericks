@@ -1,4 +1,4 @@
-From a7b005a0ebeb04677a189cb38a41fa3058dc3577 Mon Sep 17 00:00:00 2001
+From 6e88ff45f7e22dac04f747c93d70545ad0b494c0 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:29:24 +0000
 Subject: [PATCH] ntdll: Skip whole foreign regions when looking for free
@@ -10,14 +10,14 @@ then made one mach_vm_map() call per 64 KB step across it. In 3DMark Vantage on
 macOS 10.9 this took about 94% of the render thread's time. Ask the kernel for
 the region in the way and jump past it instead.
 ---
- dlls/ntdll/unix/virtual.c | 37 +++++++++++++++++++++++++++++++++++++
- 1 file changed, 37 insertions(+)
+ dlls/ntdll/unix/virtual.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
 
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index b2df50a..91b8998 100644
+index b2df50a..b002c99 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
-@@ -1373,6 +1373,43 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+@@ -1373,6 +1373,45 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
              (step < 0 && (char *)start - (char *)base < -step) ||
              step == 0)
              break;
@@ -36,9 +36,11 @@ index b2df50a..91b8998 100644
 +            size_t align_mask = (step > 0 ? step : -step) - 1;
 +            char *next;
 +
-+            if (!mach_vm_region( mach_task_self(), &addr, &region_size, VM_REGION_BASIC_INFO_64,
-+                                 (vm_region_info_t)&info, &count, &dummy_object_name )
-+                && addr < (mach_vm_address_t)(ULONG_PTR)((char *)start + size))
++            kern_return_t status = mach_vm_region( mach_task_self(), &addr, &region_size, VM_REGION_BASIC_INFO_64,
++                                                   (vm_region_info_t)&info, &count, &dummy_object_name );
++
++            if (dummy_object_name != MACH_PORT_NULL) mach_port_deallocate( mach_task_self(), dummy_object_name );
++            if (!status && addr < (mach_vm_address_t)(ULONG_PTR)((char *)start + size))
 +            {
 +                if (step > 0)
 +                {
