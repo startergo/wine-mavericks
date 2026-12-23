@@ -1,0 +1,34 @@
+From afa78b9923e8645cfbb667a8d562f8b9977f6e26 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:34:20 +0000
+Subject: [PATCH] wined3d: Print the formats and ranges of texture views that
+ need ARB_texture_view.
+
+Mac OpenGL 4.1 has no ARB_texture_view, so such views fall back to the whole
+texture in its own format. Say which views those are, to find out which ones
+need another way.
+---
+ dlls/wined3d/view.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/wined3d/view.c b/dlls/wined3d/view.c
+index 515ad7d..e4aac7e 100644
+--- a/dlls/wined3d/view.c
++++ b/dlls/wined3d/view.c
+@@ -215,7 +215,12 @@ static void create_texture_view(struct wined3d_gl_view *view, GLenum view_target
+     if (!gl_info->supported[ARB_TEXTURE_VIEW])
+     {
+         context_release(context);
+-        FIXME("OpenGL implementation does not support texture views.\n");
++        FIXME("OpenGL implementation does not support texture views; resource format %s, view format %s, "
++                "resource target %#x, view target %#x, levels %u+%u of %u, layers %u+%u of %u.\n",
++                debug_d3dformat(texture_gl->t.resource.format->id), debug_d3dformat(view_format->id),
++                texture_gl->target, view_target, desc->u.texture.level_idx, desc->u.texture.level_count,
++                texture_gl->t.level_count, desc->u.texture.layer_idx, desc->u.texture.layer_count,
++                texture_gl->t.layer_count);
+         return;
+     }
+ 
+-- 
+2.43.0
+
