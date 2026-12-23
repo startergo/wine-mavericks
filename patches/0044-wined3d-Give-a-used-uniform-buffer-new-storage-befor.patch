@@ -1,0 +1,78 @@
+From eaf61ac4b83ad7a5399132be83f8fe1fdb11000a Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 05:48:06 +0000
+Subject: [PATCH] wined3d: Give a used uniform buffer new storage before
+ updating it with glBufferSubData().
+
+The Apple OpenGL driver on the VMqemu3d emulated GPU ignores
+glBufferSubData() on a uniform buffer that earlier draws already used,
+even when it is bound again. Shaders then keep reading the first
+contents of a constant buffer that the application refills with
+UpdateSubresource() between draws. Copy the buffer into a new buffer
+object first, as a discard map already does.
+---
+ dlls/wined3d/context_gl.c | 41 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
+index 6afb9f8..c850a8c 100644
+--- a/dlls/wined3d/context_gl.c
++++ b/dlls/wined3d/context_gl.c
+@@ -2978,6 +2978,44 @@ void wined3d_context_gl_flush_bo_address(struct wined3d_context_gl *context_gl,
+     flush_bo_ranges(context_gl, data, 1, &range);
+ }
+ 
++/* Some OpenGL implementations (seen with the Apple OpenGL driver on an
++ * emulated GPU) ignore glBufferSubData() on a uniform buffer that earlier
++ * draws already used, even after it is bound again. Give such a buffer new
++ * storage, keeping its current contents, before updating it in place. */
++static void wined3d_context_gl_rename_uniform_bo(struct wined3d_context_gl *context_gl, struct wined3d_bo_gl *bo)
++{
++    struct wined3d_device_gl *device_gl = wined3d_device_gl(context_gl->c.device);
++    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
++    struct wined3d_bo_user *bo_user;
++    struct wined3d_bo_gl tmp;
++
++    if (!gl_info->supported[ARB_COPY_BUFFER])
++        return;
++
++    if (!wined3d_device_gl_create_bo(device_gl, context_gl, bo->size,
++            bo->binding, bo->usage, bo->b.coherent, bo->flags, &tmp))
++    {
++        ERR("Failed to create new buffer object.\n");
++        return;
++    }
++
++    TRACE("Renaming uniform buffer object %u to %u.\n", bo->id, tmp.id);
++
++    GL_EXTCALL(glBindBuffer(GL_COPY_READ_BUFFER, bo->id));
++    GL_EXTCALL(glBindBuffer(GL_COPY_WRITE_BUFFER, tmp.id));
++    GL_EXTCALL(glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bo->size));
++    checkGLcall("copy uniform buffer");
++
++    /* The new name has to be bound again by the constant buffer state. */
++    LIST_FOR_EACH_ENTRY(bo_user, &bo->b.users, struct wined3d_bo_user, entry)
++        bo_user->valid = false;
++    list_init(&bo->b.users);
++
++    wined3d_context_gl_destroy_bo(context_gl, bo);
++    *bo = tmp;
++    list_init(&bo->b.users);
++}
++
+ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
+         const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
+         unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
+@@ -3042,6 +3080,9 @@ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
+         }
+         else
+         {
++            if (dst_bo->binding == GL_UNIFORM_BUFFER && dst_bo->command_fence_id && !dst_bo->memory)
++                wined3d_context_gl_rename_uniform_bo(context_gl, dst_bo);
++
+             wined3d_context_gl_bind_bo(context_gl, dst_bo->binding, dst_bo->id);
+             for (i = 0; i < range_count; ++i)
+                 GL_EXTCALL(glBufferSubData(dst_bo->binding,
+-- 
+2.43.0
+
