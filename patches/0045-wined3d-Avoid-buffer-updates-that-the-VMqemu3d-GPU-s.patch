@@ -1,24 +1,27 @@
-From dc0b4b22fad634d14150117f96ff0c5d9455e716 Mon Sep 17 00:00:00 2001
+From e581af6575aebf0d4723726b45afb22dd72e1ecd Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 07:16:24 +0000
 Subject: [PATCH] wined3d: Avoid buffer updates that the VMqemu3d GPU's OpenGL
  driver drops.
 
 The Apple OpenGL driver on the VMqemu3d emulated GPU drops
-glBufferSubData() into a uniform buffer that a draw already used, and
+glBufferSubData() into a buffer that a draw already used, and
 glCopyBufferSubData() never writes its destination. A native OpenGL
-test on the VM showed that glBufferData() with data, glBufferData(NULL)
-followed by glBufferSubData() and mapped writes all work.
+test on the VM showed that glBufferData(NULL) followed by
+glBufferSubData() works and costs no more than the dropped update;
+glBufferData() with the data and mapped writes also work but are about
+35 times slower.
 
 Replace the buffer rename of the previous patch, which copied with
-glCopyBufferSubData(): update a bound uniform buffer with glBufferData()
-when the whole buffer changes, and through glMapBufferRange() otherwise.
-Give the ld buffer new storage before refilling it. Disable
-ARB_copy_buffer when a copy between two buffers doesn't arrive.
+glCopyBufferSubData(): give a bound uniform buffer new storage before
+updating it when the whole buffer changes, and write through
+glMapBufferRange() otherwise. Give the ld buffer new storage before
+refilling it. Disable ARB_copy_buffer when a copy between two buffers
+doesn't arrive.
 ---
  dlls/wined3d/adapter_gl.c | 39 +++++++++++++++++
- dlls/wined3d/context_gl.c | 88 +++++++++++++++++++++------------------
- 2 files changed, 86 insertions(+), 41 deletions(-)
+ dlls/wined3d/context_gl.c | 91 +++++++++++++++++++++------------------
+ 2 files changed, 89 insertions(+), 41 deletions(-)
 
 diff --git a/dlls/wined3d/adapter_gl.c b/dlls/wined3d/adapter_gl.c
 index 2f000d3..c982cf6 100644
@@ -78,7 +81,7 @@ index 2f000d3..c982cf6 100644
  
  static unsigned int wined3d_parse_gl_version(const char *gl_version)
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 1fc59f4..a29e75e 100644
+index 1fc59f4..c1bb8a5 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -2978,44 +2978,6 @@ void wined3d_context_gl_flush_bo_address(struct wined3d_context_gl *context_gl,
@@ -126,7 +129,7 @@ index 1fc59f4..a29e75e 100644
  void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
-@@ -3080,10 +3042,45 @@ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
+@@ -3080,10 +3042,48 @@ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
          }
          else
          {
@@ -137,14 +140,17 @@ index 1fc59f4..a29e75e 100644
 +
 +            /* The Apple OpenGL driver on the VMqemu3d emulated GPU drops
 +             * glBufferSubData() into a uniform buffer that a draw already
-+             * used. Specifying the whole buffer again with glBufferData(),
++             * used. Giving the buffer new storage with glBufferData() first,
 +             * or writing through a map, works. */
 +            if (dst_bo->binding == GL_UNIFORM_BUFFER && !dst_bo->memory && !dst_bo->b.map_ptr
 +                    && !gl_info->supported[ARB_BUFFER_STORAGE] && !list_empty(&dst_bo->b.users))
 +            {
 +                if (range_count == 1 && !ranges[0].offset && !dst->addr && ranges[0].size == dst_bo->size)
 +                {
-+                    GL_EXTCALL(glBufferData(dst_bo->binding, dst_bo->size, src->addr, dst_bo->usage));
++                    /* Passing the data to glBufferData() directly is much
++                     * slower on that driver. */
++                    GL_EXTCALL(glBufferData(dst_bo->binding, dst_bo->size, NULL, dst_bo->usage));
++                    GL_EXTCALL(glBufferSubData(dst_bo->binding, 0, dst_bo->size, src->addr));
 +                    checkGLcall("uniform buffer upload");
 +                    wined3d_context_gl_reference_bo(context_gl, dst_bo);
 +                    return;
@@ -175,7 +181,7 @@ index 1fc59f4..a29e75e 100644
              for (i = 0; i < range_count; ++i)
                  GL_EXTCALL(glBufferSubData(dst_bo->binding,
                          dst_bo->b.buffer_offset + (GLintptr)dst->addr + ranges[i].offset,
-@@ -3932,6 +3929,15 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
+@@ -3932,6 +3932,15 @@ static void wined3d_context_gl_update_ld_buffer(struct wined3d_context_gl *conte
          GL_EXTCALL(glBindBufferBase(GL_UNIFORM_BUFFER, gl_info->limits.ld_buffer_binding, context_gl->ld_buffer));
          checkGLcall("create ld buffer");
      }
