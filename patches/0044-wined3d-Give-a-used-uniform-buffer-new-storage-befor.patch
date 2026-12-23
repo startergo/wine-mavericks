@@ -1,4 +1,4 @@
-From 8ba57ea179ca5b088f9e63c3d5fa2dd9948b96b4 Mon Sep 17 00:00:00 2001
+From 7af5ca7325c76f2a1aeddf693a8753c39123ca4a Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 05:48:06 +0000
 Subject: [PATCH] wined3d: Give a used uniform buffer new storage before
@@ -15,7 +15,7 @@ object first, as a discard map already does.
  1 file changed, 41 insertions(+)
 
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 6afb9f8..56d3ddb 100644
+index 6afb9f8..1fc59f4 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -2978,6 +2978,44 @@ void wined3d_context_gl_flush_bo_address(struct wined3d_context_gl *context_gl,
@@ -47,7 +47,7 @@ index 6afb9f8..56d3ddb 100644
 +
 +    GL_EXTCALL(glBindBuffer(GL_COPY_READ_BUFFER, bo->id));
 +    GL_EXTCALL(glBindBuffer(GL_COPY_WRITE_BUFFER, tmp.id));
-+    GL_EXTCALL(glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, 0, 0, bo->size));
++    GL_EXTCALL(glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, bo->b.buffer_offset, tmp.b.buffer_offset, bo->size));
 +    checkGLcall("copy uniform buffer");
 +
 +    /* The new name has to be bound again by the constant buffer state. */
