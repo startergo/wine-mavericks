@@ -1,0 +1,158 @@
+From adc64e434b45962ea5b32a18b8273a1928ed538f Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:25:26 +0000
+Subject: [PATCH] wined3d: Bind the dummy framebuffer when applying the
+ framebuffer state.
+
+Patch 0039 bound the dummy framebuffer right before the stream output draw
+and invalidated the framebuffer state after it. Until then, the framebuffer
+state handler applied an FBO with nothing attached, and the draw state check
+then reported it as incomplete for every such draw, with a dump of all
+attachments when FIXMEs are on, flooding the log. The next draw also had to
+apply the framebuffer again.
+
+Bind the dummy framebuffer from context_state_fb() when there are no
+attachments, so the incomplete FBO is never bound and the state stays valid
+across consecutive stream output draws.
+---
+ dlls/wined3d/context_gl.c | 103 +++++++++++++++++++++++---------------
+ 1 file changed, 62 insertions(+), 41 deletions(-)
+
+diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
+index 6ce5e46..6afb9f8 100644
+--- a/dlls/wined3d/context_gl.c
++++ b/dlls/wined3d/context_gl.c
+@@ -3387,6 +3387,43 @@ void context_gl_apply_texture_draw_state(struct wined3d_context_gl *context_gl,
+     context_invalidate_state(context, STATE_FRAMEBUFFER);
+ }
+ 
++/* Context activation is done by the caller. Without
++ * ARB_framebuffer_no_attachments a framebuffer with no attachments is
++ * incomplete, and draws to it fail. Stream output draws don't need
++ * rasterization when nothing is attached, so bind a complete framebuffer with
++ * a dummy attachment and discard rasterization instead. */
++static BOOL wined3d_context_gl_bind_dummy_fbo(struct wined3d_context_gl *context_gl)
++{
++    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
++
++    if (!context_gl->dummy_fbo)
++    {
++        GLenum status;
++
++        gl_info->fbo_ops.glGenRenderbuffers(1, &context_gl->dummy_rb);
++        gl_info->fbo_ops.glBindRenderbuffer(GL_RENDERBUFFER, context_gl->dummy_rb);
++        gl_info->fbo_ops.glRenderbufferStorage(GL_RENDERBUFFER, GL_R8, 1, 1);
++        gl_info->fbo_ops.glBindRenderbuffer(GL_RENDERBUFFER, 0);
++        gl_info->fbo_ops.glGenFramebuffers(1, &context_gl->dummy_fbo);
++        wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, context_gl->dummy_fbo);
++        gl_info->fbo_ops.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                GL_RENDERBUFFER, context_gl->dummy_rb);
++        checkGLcall("create dummy framebuffer");
++        if ((status = gl_info->fbo_ops.glCheckFramebufferStatus(GL_FRAMEBUFFER)) != GL_FRAMEBUFFER_COMPLETE)
++        {
++            ERR("Dummy framebuffer is incomplete, status %#x.\n", status);
++            wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, 0);
++            gl_info->fbo_ops.glDeleteFramebuffers(1, &context_gl->dummy_fbo);
++            gl_info->fbo_ops.glDeleteRenderbuffers(1, &context_gl->dummy_rb);
++            context_gl->dummy_fbo = context_gl->dummy_rb = 0;
++            return FALSE;
++        }
++    }
++
++    wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, context_gl->dummy_fbo);
++    return TRUE;
++}
++
+ /* Context activation is done by the caller. */
+ void context_state_fb(struct wined3d_context *context, const struct wined3d_state *state, DWORD state_id)
+ {
+@@ -3398,6 +3435,30 @@ void context_state_fb(struct wined3d_context *context, const struct wined3d_stat
+     DWORD color_location = 0;
+     uint32_t *cur_mask;
+ 
++    if (!context_gl->gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS]
++            && !have_framebuffer_attachment(context_gl->gl_info->limits.buffers, fb->render_targets, fb->depth_stencil))
++    {
++        struct fbo_entry *entry, *entry2;
++
++        /* The same housekeeping as wined3d_context_gl_apply_fbo_state(). */
++        LIST_FOR_EACH_ENTRY_SAFE(entry, entry2, &context_gl->fbo_destroy_list, struct fbo_entry, entry)
++        {
++            wined3d_context_gl_destroy_fbo_entry(context_gl, entry);
++        }
++        if (context_gl->rebind_fbo)
++        {
++            wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, 0);
++            context_gl->rebind_fbo = FALSE;
++        }
++
++        if (wined3d_context_gl_bind_dummy_fbo(context_gl))
++        {
++            /* Only stream output draws get here, see context_apply_draw_state(). */
++            context_gl->current_fbo = NULL;
++            return;
++        }
++    }
++
+     memset(context_gl->blit_targets, 0, sizeof(context_gl->blit_targets));
+     for (unsigned int i = 0; i < context_gl->gl_info->limits.buffers; ++i)
+     {
+@@ -4245,46 +4306,6 @@ static void context_gl_load_stream_output_buffers(struct wined3d_context_gl *con
+     }
+ }
+ 
+-/* Context activation is done by the caller. Without
+- * ARB_framebuffer_no_attachments a framebuffer with no attachments is
+- * incomplete, and draws to it fail. Stream output draws don't need
+- * rasterization when nothing is attached, so bind a complete framebuffer with
+- * a dummy attachment and discard rasterization instead. */
+-static BOOL wined3d_context_gl_bind_dummy_fbo(struct wined3d_context_gl *context_gl)
+-{
+-    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
+-
+-    if (!context_gl->dummy_fbo)
+-    {
+-        GLenum status;
+-
+-        gl_info->fbo_ops.glGenRenderbuffers(1, &context_gl->dummy_rb);
+-        gl_info->fbo_ops.glBindRenderbuffer(GL_RENDERBUFFER, context_gl->dummy_rb);
+-        gl_info->fbo_ops.glRenderbufferStorage(GL_RENDERBUFFER, GL_R8, 1, 1);
+-        gl_info->fbo_ops.glBindRenderbuffer(GL_RENDERBUFFER, 0);
+-        gl_info->fbo_ops.glGenFramebuffers(1, &context_gl->dummy_fbo);
+-        wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, context_gl->dummy_fbo);
+-        gl_info->fbo_ops.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+-                GL_RENDERBUFFER, context_gl->dummy_rb);
+-        checkGLcall("create dummy framebuffer");
+-        if ((status = gl_info->fbo_ops.glCheckFramebufferStatus(GL_FRAMEBUFFER)) != GL_FRAMEBUFFER_COMPLETE)
+-        {
+-            ERR("Dummy framebuffer is incomplete, status %#x.\n", status);
+-            wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, 0);
+-            gl_info->fbo_ops.glDeleteFramebuffers(1, &context_gl->dummy_fbo);
+-            gl_info->fbo_ops.glDeleteRenderbuffers(1, &context_gl->dummy_rb);
+-            context_gl->dummy_fbo = context_gl->dummy_rb = 0;
+-            context_invalidate_state(&context_gl->c, STATE_FRAMEBUFFER);
+-            return FALSE;
+-        }
+-    }
+-
+-    wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, context_gl->dummy_fbo);
+-    /* The next draw has to bind the real framebuffer again. */
+-    context_invalidate_state(&context_gl->c, STATE_FRAMEBUFFER);
+-    return TRUE;
+-}
+-
+ /* Context activation is done by the caller. */
+ static BOOL context_apply_draw_state(struct wined3d_context *context,
+         const struct wined3d_device *device, const struct wined3d_state *state, BOOL indexed)
+@@ -5025,7 +5046,7 @@ void draw_primitive(struct wined3d_device *device, const struct wined3d_state *s
+         bool dummy_fbo = !gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS]
+                 && !have_framebuffer_attachment(gl_info->limits.buffers, fb->render_targets, fb->depth_stencil);
+ 
+-        if (dummy_fbo && !wined3d_context_gl_bind_dummy_fbo(context_gl))
++        if (dummy_fbo && (!context_gl->dummy_fbo || context_gl->fbo_draw_binding != context_gl->dummy_fbo))
+         {
+             context_release(context);
+             WARN("No framebuffer for stream output, skipping draw.\n");
+-- 
+2.43.0
+
