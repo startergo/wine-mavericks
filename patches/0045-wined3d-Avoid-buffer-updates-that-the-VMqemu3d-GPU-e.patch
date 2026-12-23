@@ -1,14 +1,15 @@
-From dfd5905a402257d042fd418e3d86eab41e2afffd Mon Sep 17 00:00:00 2001
+From 5261eba1c61cba795ed9975495059c95f83dab0e Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 07:16:24 +0000
-Subject: [PATCH] wined3d: Avoid buffer updates that the VMqemu3d GPU's OpenGL
- driver drops.
+Subject: [PATCH] wined3d: Avoid buffer updates that the VMqemu3d GPU emulator
+ drops.
 
-The Apple OpenGL driver on the VMqemu3d emulated GPU drops
-glBufferSubData() into a buffer that a draw already used, and
-glCopyBufferSubData() never writes its destination. A native OpenGL
-test on the VM showed that glBufferData(NULL) followed by
-glBufferSubData() works and costs no more than the dropped update;
+The VMqemu3d GPU emulator behind the Mavericks VM, up to staging210,
+drops glBufferSubData() into a buffer that a draw already used, and
+never writes the destination of glCopyBufferSubData(). The Apple OpenGL
+driver in the VM sends both correctly; staging211 fixes the emulator.
+A native OpenGL test on the VM showed that glBufferData(NULL) followed
+by glBufferSubData() works and costs no more than the dropped update;
 glBufferData() with the data and mapped writes also work but are about
 35 times slower.
 
@@ -19,22 +20,23 @@ glMapBufferRange() otherwise. Give the ld buffer new storage before
 refilling it. Disable ARB_copy_buffer when a copy between two buffers
 doesn't arrive.
 ---
- dlls/wined3d/adapter_gl.c | 40 +++++++++++++++++
+ dlls/wined3d/adapter_gl.c | 41 ++++++++++++++++++
  dlls/wined3d/context_gl.c | 91 +++++++++++++++++++++------------------
- 2 files changed, 90 insertions(+), 41 deletions(-)
+ 2 files changed, 91 insertions(+), 41 deletions(-)
 
 diff --git a/dlls/wined3d/adapter_gl.c b/dlls/wined3d/adapter_gl.c
-index 2f000d3..25c7e8d 100644
+index 2f000d3..8cf1cfe 100644
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
-@@ -461,6 +461,45 @@ static BOOL match_apple(const struct wined3d_gl_info *gl_info, struct wined3d_ca
+@@ -461,6 +461,46 @@ static BOOL match_apple(const struct wined3d_gl_info *gl_info, struct wined3d_ca
      return gl_vendor == GL_VENDOR_APPLE;
  }
  
 +/* Context activation is done by the caller. */
-+/* The Apple OpenGL driver on the VMqemu3d emulated GPU advertises
-+ * ARB_copy_buffer, but glCopyBufferSubData() leaves the destination
-+ * unchanged. Copy a pattern between two buffers and read it back. */
++/* On the VMqemu3d GPU emulator up to staging210, glCopyBufferSubData()
++ * leaves the destination unchanged, although the OpenGL driver advertises
++ * ARB_copy_buffer and sends the copy correctly. Copy a pattern between two
++ * buffers and read it back. */
 +static void test_copy_buffer_functionality(struct wined3d_gl_info *gl_info)
 +{
 +    static const unsigned int pattern[] = {0x01234567, 0x89abcdef, 0xdeadbeef, 0x0badf00d};
@@ -73,7 +75,7 @@ index 2f000d3..25c7e8d 100644
  /* Context activation is done by the caller. */
  static void test_pbo_functionality(struct wined3d_gl_info *gl_info)
  {
-@@ -1127,6 +1166,7 @@ static void fixup_extensions(struct wined3d_gl_info *gl_info, struct wined3d_cap
+@@ -1127,6 +1167,7 @@ static void fixup_extensions(struct wined3d_gl_info *gl_info, struct wined3d_cap
  
      /* Find out if PBOs work as they are supposed to. */
      test_pbo_functionality(gl_info);
@@ -82,7 +84,7 @@ index 2f000d3..25c7e8d 100644
  
  static unsigned int wined3d_parse_gl_version(const char *gl_version)
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 1fc59f4..63b5190 100644
+index 1fc59f4..5a5c5ac 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -2978,44 +2978,6 @@ void wined3d_context_gl_flush_bo_address(struct wined3d_context_gl *context_gl,
@@ -139,7 +141,7 @@ index 1fc59f4..63b5190 100644
 -
              wined3d_context_gl_bind_bo(context_gl, dst_bo->binding, dst_bo->id);
 +
-+            /* The Apple OpenGL driver on the VMqemu3d emulated GPU drops
++            /* The VMqemu3d GPU emulator up to staging210 drops
 +             * glBufferSubData() into a uniform buffer that a draw already
 +             * used. Giving the buffer new storage with glBufferData() first,
 +             * or writing through a map, works. */
@@ -149,7 +151,7 @@ index 1fc59f4..63b5190 100644
 +                if (range_count == 1 && !ranges[0].offset && !dst->addr && ranges[0].size == dst_bo->size)
 +                {
 +                    /* Passing the data to glBufferData() directly is much
-+                     * slower on that driver. */
++                     * slower there. */
 +                    GL_EXTCALL(glBufferData(dst_bo->binding, dst_bo->size, NULL, dst_bo->usage));
 +                    GL_EXTCALL(glBufferSubData(dst_bo->binding, 0, dst_bo->size, src->addr));
 +                    checkGLcall("uniform buffer upload");
@@ -188,9 +190,9 @@ index 1fc59f4..63b5190 100644
      }
 +    else
 +    {
-+        /* Give the buffer new storage. The Apple OpenGL driver on the
-+         * VMqemu3d emulated GPU drops glBufferSubData() into a uniform
-+         * buffer that a draw already used. */
++        /* Give the buffer new storage. The VMqemu3d GPU emulator up to
++         * staging210 drops glBufferSubData() into a uniform buffer that a
++         * draw already used. */
 +        GL_EXTCALL(glBindBuffer(GL_UNIFORM_BUFFER, context_gl->ld_buffer));
 +        GL_EXTCALL(glBufferData(GL_UNIFORM_BUFFER, size * 4 * sizeof(uint32_t), NULL, GL_DYNAMIC_COPY));
 +        checkGLcall("orphan ld buffer");
