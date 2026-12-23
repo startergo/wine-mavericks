@@ -21,7 +21,7 @@ DIST="$ROOT/dist"
 mkdir -p "$BUILD_DIR" "$DIST"
 
 # Optional compiler cache (CI sets USE_CCACHE=1). Sources are cloned fresh on
-# every run, so ignore file times and the build directory's absolute path.
+# every run, so ignore the build directory's absolute path.
 CCACHE=
 if [ -n "${USE_CCACHE:-}" ] && command -v ccache >/dev/null; then
   CCACHE=ccache
@@ -29,7 +29,6 @@ if [ -n "${USE_CCACHE:-}" ] && command -v ccache >/dev/null; then
   export CCACHE_BASEDIR="$BUILD_DIR"
   export CCACHE_NOHASHDIR=1
   export CCACHE_COMPILERCHECK=content
-  export CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros,file_stat_matches
   export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
   ccache --zero-stats >/dev/null
 fi
