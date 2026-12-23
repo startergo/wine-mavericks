@@ -20,6 +20,20 @@ STAGE="$BUILD_DIR/stage"
 DIST="$ROOT/dist"
 mkdir -p "$BUILD_DIR" "$DIST"
 
+# Optional compiler cache (CI sets USE_CCACHE=1). Sources are cloned fresh on
+# every run, so ignore file times and the build directory's absolute path.
+CCACHE=
+if [ -n "${USE_CCACHE:-}" ] && command -v ccache >/dev/null; then
+  CCACHE=ccache
+  export CCACHE_DIR="${CCACHE_DIR:-$ROOT/.ccache}"
+  export CCACHE_BASEDIR="$BUILD_DIR"
+  export CCACHE_NOHASHDIR=1
+  export CCACHE_COMPILERCHECK=content
+  export CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros,file_stat_matches
+  export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
+  ccache --zero-stats >/dev/null
+fi
+
 log() { echo "::group::$*" 2>/dev/null || true; }
 endlog() { echo "::endgroup::" 2>/dev/null || true; }
 
@@ -49,7 +63,7 @@ endlog
 log "Native tools"
 mkdir -p "$TOOLS"
 ( cd "$TOOLS" && "$SRC/configure" --enable-win64 --without-x --with-freetype --without-mingw \
-    --disable-tests >config.out 2>&1 || { tail -50 config.out; exit 1; } )
+    --disable-tests ${CCACHE:+CC="ccache gcc"} >config.out 2>&1 || { tail -50 config.out; exit 1; } )
 # Wine 11.x has no __tools__ target; build the tool directories explicitly.
 make -C "$TOOLS" -j"$JOBS" tools/all tools/widl/all tools/winebuild/all tools/winegcc/all \
   tools/wmc/all tools/wrc/all tools/sfnt2fon/all nls/all
@@ -106,8 +120,9 @@ cd "$OBJ"
   FREETYPE_CFLAGS="-I$DEPS_PREFIX/include/freetype2" \
   FREETYPE_LIBS="-L$DEPS_PREFIX/lib -lfreetype" \
   ac_cv_lib_soname_freetype="@loader_path/../../libfreetype.6.dylib" \
-  CC="$HOST-clang" \
-  OBJC="$HOST-clang" \
+  CC="${CCACHE:+ccache }$HOST-clang" \
+  OBJC="${CCACHE:+ccache }$HOST-clang" \
+  ${CCACHE:+i386_CC="ccache i686-w64-mingw32-gcc"} \
   CFLAGS="-O2 -g0 -mmacosx-version-min=10.9 -I$DEPS_PREFIX/include" \
   OBJCFLAGS="-O2 -g0 -mmacosx-version-min=10.9 -Wunguarded-availability" \
   LDFLAGS="-mmacosx-version-min=10.9 -L$DEPS_PREFIX/lib -Wl,-headerpad_max_install_names" \
