@@ -1,0 +1,86 @@
+From 224a3c096edefb4932beb17162344562443e6c53 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:28:31 +0000
+Subject: [PATCH] wined3d: Create cube textures as cube maps without
+ ARB_texture_view.
+
+Direct3D 10 and 11 cube textures are 2D arrays with six layers, and wined3d
+creates them as GL_TEXTURE_2D_ARRAY textures, relying on texture views to
+sample them as cube maps. Mac OpenGL 4.1 has no ARB_texture_view, so cube
+shader resource views fell back to the 2D array texture, which a samplerCube
+can't sample.
+
+Pass D3D11_RESOURCE_MISC_TEXTURECUBE down to wined3d, and without texture
+views create six layer cube resources as GL_TEXTURE_CUBE_MAP textures. The
+cube view then matches the texture, and render target views of single faces
+use the face targets like Direct3D 9 cube textures do.
+---
+ dlls/d3d11/texture.c      | 2 ++
+ dlls/wined3d/texture_gl.c | 9 +++++++++
+ dlls/wined3d/wined3d_gl.h | 4 +++-
+ include/wine/wined3d.h    | 1 +
+ 4 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/d3d11/texture.c b/dlls/d3d11/texture.c
+index 4f14cab..b865278 100644
+--- a/dlls/d3d11/texture.c
++++ b/dlls/d3d11/texture.c
+@@ -1014,6 +1014,8 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
+ 
+         if (desc->MiscFlags & D3D11_RESOURCE_MISC_GDI_COMPATIBLE)
+             flags |= WINED3D_TEXTURE_CREATE_GET_DC;
++        if (desc->MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE)
++            flags |= WINED3D_TEXTURE_CREATE_CUBE;
+ 
+         if (FAILED(hr = wined3d_texture_create(device->wined3d_device, &wined3d_desc,
+                 desc->ArraySize, levels, flags, (struct wined3d_sub_resource_data *)data,
+diff --git a/dlls/wined3d/texture_gl.c b/dlls/wined3d/texture_gl.c
+index fbe4e03..4fca9f8 100644
+--- a/dlls/wined3d/texture_gl.c
++++ b/dlls/wined3d/texture_gl.c
+@@ -2674,6 +2674,15 @@ HRESULT wined3d_texture_gl_init(struct wined3d_texture_gl *texture_gl, struct wi
+             {
+                 texture_gl->target = GL_TEXTURE_CUBE_MAP_ARB;
+             }
++            else if ((flags & WINED3D_TEXTURE_CREATE_CUBE) && layer_count == 6 && !desc->multisample_type
++                    && !gl_info->supported[ARB_TEXTURE_VIEW])
++            {
++                /* Without texture views a 2D array can't be sampled as a cube
++                 * map, so create the cube map directly. Views of single faces
++                 * and of all six faces still work. */
++                TRACE("Creating cube map texture for a 6 layer cube resource.\n");
++                texture_gl->target = GL_TEXTURE_CUBE_MAP_ARB;
++            }
+             else if (desc->multisample_type && gl_info->supported[ARB_TEXTURE_MULTISAMPLE])
+             {
+                 if (layer_count > 1)
+diff --git a/dlls/wined3d/wined3d_gl.h b/dlls/wined3d/wined3d_gl.h
+index 5944e52..d46abfe 100644
+--- a/dlls/wined3d/wined3d_gl.h
++++ b/dlls/wined3d/wined3d_gl.h
+@@ -1013,7 +1013,9 @@ static inline GLenum wined3d_texture_gl_get_sub_resource_target(const struct win
+         GL_TEXTURE_CUBE_MAP_NEGATIVE_Z_ARB,
+     };
+ 
+-    if (texture_gl->t.resource.usage & WINED3DUSAGE_LEGACY_CUBEMAP)
++    /* Direct3D 9 cube textures, and Direct3D 10+ cube textures without
++     * ARB_texture_view. */
++    if (texture_gl->target == GL_TEXTURE_CUBE_MAP_ARB)
+         return cube_targets[sub_resource_idx / texture_gl->t.level_count];
+     return texture_gl->target;
+ }
+diff --git a/include/wine/wined3d.h b/include/wine/wined3d.h
+index 17133ed..89d75dc 100644
+--- a/include/wine/wined3d.h
++++ b/include/wine/wined3d.h
+@@ -1591,6 +1591,7 @@ enum wined3d_memory_segment_group
+ #define WINED3D_TEXTURE_CREATE_GET_DC_LENIENT                   0x00000004
+ #define WINED3D_TEXTURE_CREATE_GET_DC                           0x00000008
+ #define WINED3D_TEXTURE_CREATE_RECORD_DIRTY_REGIONS             0x00000020
++#define WINED3D_TEXTURE_CREATE_CUBE                             0x00000040
+ 
+ #define WINED3D_STANDARD_MULTISAMPLE_PATTERN                    0xffffffff
+ 
+-- 
+2.43.0
+
