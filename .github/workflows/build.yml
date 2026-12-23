@@ -19,11 +19,11 @@ on:
 permissions:
   contents: write
 
-# Queue runs instead of cancelling them, so a push never kills a toolchain build halfway.
-# GitHub keeps only the newest queued run per branch.
+# Queue runs on main and tags, so a push never kills a toolchain build halfway.
+# On pull requests a new push replaces the stale build instead of waiting for it.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   WINE_REF: ${{ inputs.wine_ref || 'wine-11.23' }}
@@ -44,7 +44,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends \
             clang llvm lld libc++-dev cmake make patch cpio xz-utils python3 \
             libxml2-dev libssl-dev liblzma-dev libbz2-dev zlib1g-dev uuid-dev \
-            gcc libfreetype-dev mingw-w64 flex bison gettext autoconf automake perl pkg-config
+            gcc ccache libfreetype-dev mingw-w64 flex bison gettext autoconf automake perl pkg-config
 
       - name: Restore osxcross toolchain
         id: osxcross-cache
@@ -90,8 +90,33 @@ jobs:
           path: build/deps
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
 
+      # Compiler cache for the Wine build. Every run saves a new entry and
+      # restores the newest one, preferring this branch, then main.
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ env.WINE_REF }}-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.WINE_REF }}-${{ github.ref_name }}-
+            ccache-${{ env.WINE_REF }}-main-
+            ccache-${{ env.WINE_REF }}-
+
       - name: Build Wine
+        env:
+          USE_CCACHE: '1'
         run: ./scripts/build-wine.sh
+
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache --dir "$GITHUB_WORKSPACE/.ccache" --show-stats || true
+
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-${{ env.WINE_REF }}-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Verify binaries are i386 with a 10.9 minimum
         run: |
