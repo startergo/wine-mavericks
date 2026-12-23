@@ -1,4 +1,4 @@
-From 17f8f92d6a8efa61900ae05e1b81c00c3a7878df Mon Sep 17 00:00:00 2001
+From dfd5905a402257d042fd418e3d86eab41e2afffd Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 07:16:24 +0000
 Subject: [PATCH] wined3d: Avoid buffer updates that the VMqemu3d GPU's OpenGL
@@ -82,7 +82,7 @@ index 2f000d3..25c7e8d 100644
  
  static unsigned int wined3d_parse_gl_version(const char *gl_version)
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 1fc59f4..c1bb8a5 100644
+index 1fc59f4..63b5190 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -2978,44 +2978,6 @@ void wined3d_context_gl_flush_bo_address(struct wined3d_context_gl *context_gl,
@@ -143,7 +143,7 @@ index 1fc59f4..c1bb8a5 100644
 +             * glBufferSubData() into a uniform buffer that a draw already
 +             * used. Giving the buffer new storage with glBufferData() first,
 +             * or writing through a map, works. */
-+            if (dst_bo->binding == GL_UNIFORM_BUFFER && !dst_bo->memory && !dst_bo->b.map_ptr
++            if (dst_bo->binding == GL_UNIFORM_BUFFER && !dst_bo->memory && !dst_bo->b.buffer_offset && !dst_bo->b.map_ptr
 +                    && !gl_info->supported[ARB_BUFFER_STORAGE] && !list_empty(&dst_bo->b.users))
 +            {
 +                if (range_count == 1 && !ranges[0].offset && !dst->addr && ranges[0].size == dst_bo->size)
