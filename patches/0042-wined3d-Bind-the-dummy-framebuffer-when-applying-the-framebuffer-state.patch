@@ -1,4 +1,4 @@
-From edb6580d505cd40af6a96b4c3aa532d7521ccbe4 Mon Sep 17 00:00:00 2001
+From adc64e434b45962ea5b32a18b8273a1928ed538f Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 02:25:26 +0000
 Subject: [PATCH] wined3d: Bind the dummy framebuffer when applying the
@@ -15,11 +15,11 @@ Bind the dummy framebuffer from context_state_fb() when there are no
 attachments, so the incomplete FBO is never bound and the state stays valid
 across consecutive stream output draws.
 ---
- dlls/wined3d/context_gl.c | 88 +++++++++++++++++++++------------------
- 1 file changed, 47 insertions(+), 41 deletions(-)
+ dlls/wined3d/context_gl.c | 103 +++++++++++++++++++++++---------------
+ 1 file changed, 62 insertions(+), 41 deletions(-)
 
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 6ce5e46..f57dd99 100644
+index 6ce5e46..6afb9f8 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -3387,6 +3387,43 @@ void context_gl_apply_texture_draw_state(struct wined3d_context_gl *context_gl,
@@ -66,23 +66,38 @@ index 6ce5e46..f57dd99 100644
  /* Context activation is done by the caller. */
  void context_state_fb(struct wined3d_context *context, const struct wined3d_state *state, DWORD state_id)
  {
-@@ -3398,6 +3435,15 @@ void context_state_fb(struct wined3d_context *context, const struct wined3d_stat
+@@ -3398,6 +3435,30 @@ void context_state_fb(struct wined3d_context *context, const struct wined3d_stat
      DWORD color_location = 0;
      uint32_t *cur_mask;
  
 +    if (!context_gl->gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS]
-+            && !have_framebuffer_attachment(context_gl->gl_info->limits.buffers, fb->render_targets, fb->depth_stencil)
-+            && wined3d_context_gl_bind_dummy_fbo(context_gl))
++            && !have_framebuffer_attachment(context_gl->gl_info->limits.buffers, fb->render_targets, fb->depth_stencil))
 +    {
-+        /* Only stream output draws get here, see context_apply_draw_state(). */
-+        context_gl->current_fbo = NULL;
-+        return;
++        struct fbo_entry *entry, *entry2;
++
++        /* The same housekeeping as wined3d_context_gl_apply_fbo_state(). */
++        LIST_FOR_EACH_ENTRY_SAFE(entry, entry2, &context_gl->fbo_destroy_list, struct fbo_entry, entry)
++        {
++            wined3d_context_gl_destroy_fbo_entry(context_gl, entry);
++        }
++        if (context_gl->rebind_fbo)
++        {
++            wined3d_context_gl_bind_fbo(context_gl, GL_FRAMEBUFFER, 0);
++            context_gl->rebind_fbo = FALSE;
++        }
++
++        if (wined3d_context_gl_bind_dummy_fbo(context_gl))
++        {
++            /* Only stream output draws get here, see context_apply_draw_state(). */
++            context_gl->current_fbo = NULL;
++            return;
++        }
 +    }
 +
      memset(context_gl->blit_targets, 0, sizeof(context_gl->blit_targets));
      for (unsigned int i = 0; i < context_gl->gl_info->limits.buffers; ++i)
      {
-@@ -4245,46 +4291,6 @@ static void context_gl_load_stream_output_buffers(struct wined3d_context_gl *con
+@@ -4245,46 +4306,6 @@ static void context_gl_load_stream_output_buffers(struct wined3d_context_gl *con
      }
  }
  
@@ -129,7 +144,7 @@ index 6ce5e46..f57dd99 100644
  /* Context activation is done by the caller. */
  static BOOL context_apply_draw_state(struct wined3d_context *context,
          const struct wined3d_device *device, const struct wined3d_state *state, BOOL indexed)
-@@ -5025,7 +5031,7 @@ void draw_primitive(struct wined3d_device *device, const struct wined3d_state *s
+@@ -5025,7 +5046,7 @@ void draw_primitive(struct wined3d_device *device, const struct wined3d_state *s
          bool dummy_fbo = !gl_info->supported[ARB_FRAMEBUFFER_NO_ATTACHMENTS]
                  && !have_framebuffer_attachment(gl_info->limits.buffers, fb->render_targets, fb->depth_stencil);
  
