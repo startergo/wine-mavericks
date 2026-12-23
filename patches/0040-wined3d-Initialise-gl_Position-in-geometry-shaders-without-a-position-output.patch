@@ -1,4 +1,4 @@
-From b352ed6729a2c6aec4a8d264ebf2368e4cb5f327 Mon Sep 17 00:00:00 2001
+From cc09974f060b665f8a28fb397dc355323a9d9bd0 Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 23:33:54 +0000
 Subject: [PATCH] wined3d: Initialise gl_Position in geometry shaders without a
@@ -16,14 +16,23 @@ the command stream thread hangs in its next GL call.
 Found with 3DMark Vantage's GPU cloth test, compiled by Microsoft's
 d3dcompiler_43.
 ---
- dlls/wined3d/glsl_shader.c | 22 ++++++++++++++++++++++
- 1 file changed, 22 insertions(+)
+ dlls/wined3d/glsl_shader.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
 
 diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
-index 7ea15fd..d7ccf44 100644
+index 7ea15fd..cab16e0 100644
 --- a/dlls/wined3d/glsl_shader.c
 +++ b/dlls/wined3d/glsl_shader.c
-@@ -7688,6 +7688,24 @@ static void shader_glsl_generate_partial_stream_output_setup(struct wined3d_stri
+@@ -7615,6 +7615,8 @@ static void shader_glsl_generate_stream_output_setup(struct wined3d_string_buffe
+ 
+     shader_addline(buffer, "void setup_gs_output(in vec4 outputs[%u])\n{\n",
+             shader->limits->packed_output);
++    /* Nothing is rasterized, but shader_glsl_emit() still adjusts gl_Position. */
++    shader_addline(buffer, "gl_Position = vec4(0.0);\n");
+     for (i = 0; i < so_desc->element_count; ++i)
+     {
+         const struct wined3d_stream_output_element *e = &so_desc->elements[i];
+@@ -7688,6 +7690,24 @@ static void shader_glsl_generate_partial_stream_output_setup(struct wined3d_stri
      }
  }
  
@@ -48,7 +57,7 @@ index 7ea15fd..d7ccf44 100644
  static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
          const struct wined3d_shader *shader, unsigned int input_count,
          const struct wined3d_gl_info *gl_info, BOOL rasterizer_setup, const uint32_t *interpolation_mode)
-@@ -7710,6 +7728,10 @@ static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
+@@ -7710,6 +7730,10 @@ static void shader_glsl_generate_sm4_output_setup(struct shader_glsl_priv *priv,
      shader_addline(buffer, "void setup_%s_output(in vec4 outputs[%u])\n{\n",
              prefix, shader->limits->packed_output);
  
