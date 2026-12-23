@@ -1,4 +1,4 @@
-From e581af6575aebf0d4723726b45afb22dd72e1ecd Mon Sep 17 00:00:00 2001
+From 17f8f92d6a8efa61900ae05e1b81c00c3a7878df Mon Sep 17 00:00:00 2001
 From: startergo <7897244+startergo@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 07:16:24 +0000
 Subject: [PATCH] wined3d: Avoid buffer updates that the VMqemu3d GPU's OpenGL
@@ -19,18 +19,19 @@ glMapBufferRange() otherwise. Give the ld buffer new storage before
 refilling it. Disable ARB_copy_buffer when a copy between two buffers
 doesn't arrive.
 ---
- dlls/wined3d/adapter_gl.c | 39 +++++++++++++++++
+ dlls/wined3d/adapter_gl.c | 40 +++++++++++++++++
  dlls/wined3d/context_gl.c | 91 +++++++++++++++++++++------------------
- 2 files changed, 89 insertions(+), 41 deletions(-)
+ 2 files changed, 90 insertions(+), 41 deletions(-)
 
 diff --git a/dlls/wined3d/adapter_gl.c b/dlls/wined3d/adapter_gl.c
-index 2f000d3..c982cf6 100644
+index 2f000d3..25c7e8d 100644
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
-@@ -462,6 +462,44 @@ static BOOL match_apple(const struct wined3d_gl_info *gl_info, struct wined3d_ca
+@@ -461,6 +461,45 @@ static BOOL match_apple(const struct wined3d_gl_info *gl_info, struct wined3d_ca
+     return gl_vendor == GL_VENDOR_APPLE;
  }
  
- /* Context activation is done by the caller. */
++/* Context activation is done by the caller. */
 +/* The Apple OpenGL driver on the VMqemu3d emulated GPU advertises
 + * ARB_copy_buffer, but glCopyBufferSubData() leaves the destination
 + * unchanged. Copy a pattern between two buffers and read it back. */
@@ -69,10 +70,10 @@ index 2f000d3..c982cf6 100644
 +    }
 +}
 +
+ /* Context activation is done by the caller. */
  static void test_pbo_functionality(struct wined3d_gl_info *gl_info)
  {
-     /* Some OpenGL implementations, namely Apple's Geforce 8 driver, advertises PBOs,
-@@ -1127,6 +1165,7 @@ static void fixup_extensions(struct wined3d_gl_info *gl_info, struct wined3d_cap
+@@ -1127,6 +1166,7 @@ static void fixup_extensions(struct wined3d_gl_info *gl_info, struct wined3d_cap
  
      /* Find out if PBOs work as they are supposed to. */
      test_pbo_functionality(gl_info);
