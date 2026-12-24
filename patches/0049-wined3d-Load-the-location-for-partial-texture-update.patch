@@ -1,0 +1,30 @@
+From c28fe1d4f53c6e56b3035176783396061c9c6e8b Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:37:19 +0000
+Subject: [PATCH 49/50] wined3d: Load the location for partial texture updates,
+ not for full ones.
+
+wined3d_texture_update_sub_resource() had the two cases exchanged: a partial
+update of a texture whose location wasn't valid lost the rest of the contents,
+and a full one loaded contents that it then replaced. Wine's master branch has
+the condition this way.
+---
+ dlls/wined3d/texture.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/wined3d/texture.c b/dlls/wined3d/texture.c
+index 62890ab..9546c93 100644
+--- a/dlls/wined3d/texture.c
++++ b/dlls/wined3d/texture.c
+@@ -2130,7 +2130,7 @@ void wined3d_texture_update_sub_resource(struct wined3d_texture *texture, unsign
+         location = WINED3D_LOCATION_SYSMEM;
+ 
+     /* Only load the sub-resource for partial updates. */
+-    if (!full_box)
++    if (full_box)
+         wined3d_texture_prepare_location(texture, sub_resource_idx, context, location);
+     else
+         wined3d_texture_load_location(texture, sub_resource_idx, context, location);
+-- 
+2.43.0
+
