@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Elizabeth Figura <zfigura@codeweavers.com>
+Date: Fri, 4 Dec 2026 16:14:20 -0600
+Subject: [PATCH] wined3d: Check both texture ckey flags in
+ texture_binding_might_invalidate_fs_settings().
+
+Wine-Bug: https://bugs.winehq.org/show_bug.cgi?id=59395
+
+(cherry picked from Wine commit 1a09125707, in wine-12.0-rc3)
+---
+ dlls/wined3d/stateblock.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/wined3d/stateblock.c b/dlls/wined3d/stateblock.c
+index 2e7017e..089eea2 100644
+--- a/dlls/wined3d/stateblock.c
++++ b/dlls/wined3d/stateblock.c
+@@ -1882,7 +1882,7 @@ static bool texture_binding_might_invalidate_fs_settings(const struct wined3d_st
+         return true;
+ 
+     if (!stage && stateblock->stateblock_state.rs[WINED3D_RS_COLORKEYENABLE]
+-            && (texture->color_key_flags & WINED3D_CKEY_SRC_BLT))
++            && (texture->color_key_flags & WINED3D_CKEY_SRC_BLT) != (prev->color_key_flags & WINED3D_CKEY_SRC_BLT))
+         return true;
+ 
+     old_format = prev->resource.format;
+-- 
+2.54.0
+
