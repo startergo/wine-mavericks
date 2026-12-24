@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 03:35:00 +0000
+Subject: [PATCH] wined3d: Copy D32_FLOAT textures to R32_FLOAT ones on the
+ GPU.
+
+macOS has no ARB_copy_image, so CopyResource() from a depth texture to a
+colour texture ended in the CPU blitter: glGetTexImage(), a copy in
+memory and glTexSubImage2D(). 3DMark Vantage's graphics tests do that
+with a 1280x1024 texture several times a frame.
+
+Let the GLSL blitter draw the copy. Sampling a D32_FLOAT texture returns
+the stored value, and an R32_FLOAT render target stores it unchanged.
+R32_TYPELESS depth textures use the same GL format, so they are included
+as sources. R32_TYPELESS colour textures use GL_R32I and are not.
+---
+diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
+index cab16e0..96d085c 100644
+--- a/dlls/wined3d/glsl_shader.c
++++ b/dlls/wined3d/glsl_shader.c
+@@ -13024,6 +13024,18 @@ static struct glsl_blitter_program *glsl_blitter_get_program(struct wined3d_glsl
+     return program;
+ }
+ 
++/* R32_TYPELESS uses the D32_FLOAT GL format for depth/stencil resources, so it
++ * is a valid source. Colour resources with that format use GL_R32I, which a
++ * shader with a floating-point output can't draw to. */
++static bool is_d32_to_r32_float_blit(const struct wined3d_format *src_format, const struct wined3d_format *dst_format)
++{
++    if (!src_format->depth_size || src_format->stencil_size)
++        return false;
++
++    return (src_format->id == WINED3DFMT_D32_FLOAT || src_format->id == WINED3DFMT_R32_TYPELESS)
++            && dst_format->id == WINED3DFMT_R32_FLOAT;
++}
++
+ static BOOL glsl_blitter_supported(enum wined3d_blit_op blit_op, const struct wined3d_context *context,
+         const struct wined3d_texture_gl *src_texture, DWORD src_location,
+         const struct wined3d_texture_gl *dst_texture, DWORD dst_location)
+@@ -13035,7 +13047,16 @@ static BOOL glsl_blitter_supported(enum wined3d_blit_op blit_op, const struct wi
+     bool src_ds, dst_ds;
+     BOOL decompress;
+ 
+-    if (blit_op == WINED3D_BLIT_OP_RAW_BLIT && dst_format->id == src_format->id)
++    if (blit_op == WINED3D_BLIT_OP_RAW_BLIT && is_d32_to_r32_float_blit(src_format, dst_format)
++            && src_texture->target == GL_TEXTURE_2D)
++    {
++        /* Sampling a D32_FLOAT texture returns exactly the values stored in
++         * it, and an R32_FLOAT render target stores them unchanged. Without
++         * ARB_copy_image, the CPU blitter would have to download the source
++         * and upload it again. */
++        blit_op = WINED3D_BLIT_OP_COLOR_BLIT;
++    }
++    else if (blit_op == WINED3D_BLIT_OP_RAW_BLIT && dst_format->id == src_format->id)
+     {
+         src_ds = src_format->depth_size || src_format->stencil_size;
+         dst_ds = dst_format->depth_size || dst_format->stencil_size;
