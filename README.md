@@ -32,10 +32,41 @@ On Ubuntu 24.04 with the packages listed in the workflow:
 ./scripts/build-wine.sh       # WINE_REF=wine-11.23 by default
 ```
 
-## Double-click launcher
+## Double-click launcher (Wine Mavericks.app)
 
-`launcher/` builds *Wine Mavericks.app*, a CrossOver-style front end: double-click to
-run programs, manage bottles and make one-click apps for installed programs. See
+[`launcher/`](launcher/) builds **Wine Mavericks.app**, a CrossOver-style front end, so you don't need
+Terminal to run Windows programs:
+
+- **Double-click the app** for a menu: run a Windows program or installer, open a program installed in a
+  bottle, make a new bottle (Windows XP, 7, 10, 98 or 2000), or open a bottle's tools (Wine configuration,
+  Control Panel, Registry Editor, Task Manager, file manager, command prompt, C: drive in Finder).
+- **Drop `.exe`, `.msi`, `.bat` or `.lnk` files on the app**, or choose it in Finder's *Open With* menu.
+  *Get Info > Open with > Change All* makes every `.exe` open with it.
+- **One-click program apps.** After a program starts, the app offers to make a small Mac app for it in
+  `~/Applications/Wine Programs`. Double-click that app, or keep it in the Dock, to start the program in
+  the right bottle.
+
+A bottle is a Wine prefix with its own C: drive, registry and Windows version. Bottles live in
+`~/Library/Application Support/Wine Mavericks/Bottles`, as folders the app made or as links to prefixes you
+already have (*Settings > Add an existing Wine prefix*). Program output goes to
+`~/Library/Logs/Wine Mavericks`.
+
+### Installing it
+
+Build the app on the 10.9 Mac itself, because `osacompile` there makes an applet that 10.9 can run. Get
+this repository's `launcher/` folder onto that Mac (with `git clone`, or copied over from a newer Mac if
+10.9 can't reach GitHub), then:
+
+```sh
+cd wine-mavericks/launcher
+./build-app.sh -o /Applications                     # asks for the Wine folder on first run
+./build-app.sh -o /Applications -w ~/wine-11.23     # or bundle an unpacked Wine build inside the app
+./build-app.sh -o /Applications -w wine-11.23-mavericks-i386.tar.xz   # or a release tarball
+```
+
+A release tarball of this repo unpacks into a Wine folder like this:
+`mkdir ~/wine-11.23 && tar -xf wine-11.23-mavericks-i386.tar.xz -C ~/wine-11.23`. Without `-w`, the app
+asks on first run for that folder (the one with `bin/wine` inside). With `-w`, the app is self-contained (about 900 MB). More detail is in
 [launcher/README.md](launcher/README.md).
 
 ## Status
