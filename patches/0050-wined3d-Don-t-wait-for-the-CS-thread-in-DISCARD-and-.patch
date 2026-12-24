@@ -1,0 +1,499 @@
+From 5aee1c64d2eecdf27883f95298f0a71e78273647 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:37:19 +0000
+Subject: [PATCH 50/50] wined3d: Don't wait for the CS thread in DISCARD and
+ NOOVERWRITE maps without ARB_buffer_storage.
+
+Without ARB_buffer_storage, which macOS 10.9 doesn't have, each of these maps
+waited until the CS thread had executed all commands that use the resource.
+3DMark Vantage maps a 64 KiB vertex buffer with NOOVERWRITE between draws, so
+the application and the CS thread took turns for most of the frame. A program
+that rewrites a constant buffer for each draw could hang in glBindBuffer().
+
+Return client memory for DISCARD maps instead and let the CS thread copy it.
+Vertex and index buffers, and others that are mapped with NOOVERWRITE, keep
+that memory for the following NOOVERWRITE maps. The CS thread compares it with
+what it uploaded before and uploads only the difference.
+
+Commands recorded on a deferred context invalidate that memory when the command
+list is executed. That's when they change the resource, and it keeps the memory
+out of reach of other threads.
+
+Vantage's graphics tests: 22.1 / 35.4 fps before, 25.1 / 42.9 fps after.
+---
+ dlls/wined3d/buffer.c          |  83 +++++++++++++++++
+ dlls/wined3d/cs.c              | 196 ++++++++++++++++++++++++++++++++++++++++-
+ dlls/wined3d/texture.c         |   4 +-
+ dlls/wined3d/wined3d_private.h |  24 +++++
+ 4 files changed, 303 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/wined3d/buffer.c b/dlls/wined3d/buffer.c
+index 9767700..dc8eae2 100644
+--- a/dlls/wined3d/buffer.c
++++ b/dlls/wined3d/buffer.c
+@@ -447,6 +447,9 @@ static void wined3d_buffer_destroy_object(void *object)
+         wined3d_buffer_unload_location(buffer, context, WINED3D_LOCATION_BUFFER);
+         context_release(context);
+     }
++    if (buffer->resource.client.shadow)
++        wined3d_client_memory_decref(buffer->resource.client.shadow);
++    free(buffer->shadow_copy);
+     free(buffer->dirty_ranges);
+ }
+ 
+@@ -884,6 +887,86 @@ void wined3d_buffer_update_sub_resource(struct wined3d_buffer *buffer, struct wi
+     }
+ }
+ 
++/* Upload what the application wrote to the shadow since the last upload. The
++ * application may already be writing the data of a later NOOVERWRITE map, which
++ * the draws before that map don't use. That's harmless as long as we read each
++ * part once: what we miss differs from our copy when that map is uploaded. */
++void wined3d_buffer_update_shadowed(struct wined3d_buffer *buffer, struct wined3d_context *context,
++        const struct upload_bo *upload_bo)
++{
++    static const unsigned int block_size = 256;
++    unsigned int size = buffer->resource.size, offset, count, i, range_count = 0;
++    const uint8_t *shadow = upload_bo->addr.addr;
++    struct wined3d_const_bo_address src;
++    struct wined3d_bo_address addr;
++    struct wined3d_range ranges[8];
++    uint8_t *copy, *map_ptr;
++
++    if (!buffer->shadow_copy && !(buffer->shadow_copy = malloc(size)))
++    {
++        ERR("Failed to allocate the shadow copy.\n");
++        wined3d_buffer_copy_bo_address(buffer, context, 0, &upload_bo->addr, size);
++        return;
++    }
++    copy = buffer->shadow_copy;
++    src.buffer_object = NULL;
++
++    if (upload_bo->flags & UPLOAD_BO_MAPPED_DISCARD)
++    {
++        memcpy(copy, shadow, size);
++        src.addr = copy;
++        wined3d_buffer_copy_bo_address(buffer, context, 0, &src, size);
++        return;
++    }
++
++    for (offset = 0; offset < size; offset += count)
++    {
++        count = min(size - offset, block_size);
++        if (!memcmp(copy + offset, shadow + offset, count))
++            continue;
++        memcpy(copy + offset, shadow + offset, count);
++
++        if (range_count && (range_count == ARRAY_SIZE(ranges)
++                || ranges[range_count - 1].offset + ranges[range_count - 1].size == offset))
++        {
++            ranges[range_count - 1].size = offset + count - ranges[range_count - 1].offset;
++        }
++        else
++        {
++            ranges[range_count].offset = offset;
++            ranges[range_count++].size = count;
++        }
++    }
++
++    if (!range_count)
++        return;
++
++    if (buffer->resource.pin_sysmem || !(buffer->flags & WINED3D_BUFFER_USE_BO))
++    {
++        for (i = 0; i < range_count; ++i)
++        {
++            src.addr = copy + ranges[i].offset;
++            wined3d_buffer_copy_bo_address(buffer, context, ranges[i].offset, &src, ranges[i].size);
++        }
++        return;
++    }
++
++    wined3d_buffer_load_location(buffer, context, WINED3D_LOCATION_BUFFER);
++    wined3d_buffer_acquire_bo_for_write(buffer, context);
++    wined3d_buffer_invalidate_location(buffer, ~WINED3D_LOCATION_BUFFER);
++
++    addr.buffer_object = buffer->buffer_object;
++    addr.addr = 0;
++    if (!(map_ptr = wined3d_context_map_bo_address(context, &addr, size, WINED3D_MAP_WRITE | WINED3D_MAP_NOOVERWRITE)))
++    {
++        ERR("Failed to map the buffer.\n");
++        return;
++    }
++    for (i = 0; i < range_count; ++i)
++        memcpy(map_ptr + ranges[i].offset, copy + ranges[i].offset, ranges[i].size);
++    wined3d_context_unmap_bo_address(context, &addr, range_count, ranges);
++}
++
+ static void wined3d_buffer_init_data(struct wined3d_buffer *buffer,
+         struct wined3d_device *device, const struct wined3d_sub_resource_data *data)
+ {
+diff --git a/dlls/wined3d/cs.c b/dlls/wined3d/cs.c
+index 7374560..9032409 100644
+--- a/dlls/wined3d/cs.c
++++ b/dlls/wined3d/cs.c
+@@ -29,6 +29,7 @@ static NTSTATUS (WINAPI *pNtAlertThreadByThreadId)(HANDLE tid);
+ static NTSTATUS (WINAPI *pNtWaitForAlertByThreadId)(void *addr, const LARGE_INTEGER *timeout);
+ 
+ #define WINED3D_INITIAL_CS_SIZE 4096
++#define WINED3D_MAX_HEAP_MAP_SIZE (4 * 1024 * 1024)
+ 
+ struct wined3d_deferred_upload
+ {
+@@ -74,10 +75,86 @@ struct wined3d_command_list
+     struct wined3d_deferred_query_issue *queries;
+ };
+ 
++/* Reference-counted memory that the application writes to, and that the CS
++ * thread uploads later. */
++struct wined3d_client_memory
++{
++    void *allocation;
++    size_t size;
++    LONG refcount;
++};
++
++/* How much client memory can wait for the CS thread. */
++#define WINED3D_MAX_CLIENT_MEMORY (128 * 1024 * 1024)
++
++static LONG client_memory_size;
++
++static struct wined3d_client_memory *client_memory_from_data(const void *data)
++{
++    return (struct wined3d_client_memory *)data - 1;
++}
++
++void *wined3d_client_memory_alloc(size_t size)
++{
++    struct wined3d_client_memory *memory;
++    void *allocation;
++    uintptr_t data;
++
++    if (InterlockedExchangeAdd(&client_memory_size, size) > WINED3D_MAX_CLIENT_MEMORY
++            || !(allocation = malloc(size + sizeof(*memory) + RESOURCE_ALIGNMENT)))
++    {
++        InterlockedExchangeAdd(&client_memory_size, -(LONG)size);
++        return NULL;
++    }
++
++    data = ((uintptr_t)allocation + sizeof(*memory) + RESOURCE_ALIGNMENT - 1) & ~(uintptr_t)(RESOURCE_ALIGNMENT - 1);
++    memory = client_memory_from_data((void *)data);
++    memory->allocation = allocation;
++    memory->size = size;
++    memory->refcount = 1;
++    return (void *)data;
++}
++
++void wined3d_client_memory_incref(void *data)
++{
++    InterlockedIncrement(&client_memory_from_data(data)->refcount);
++}
++
++bool wined3d_client_memory_is_shared(const void *data)
++{
++    return ReadAcquire(&client_memory_from_data(data)->refcount) > 1;
++}
++
++void wined3d_client_memory_decref(void *data)
++{
++    struct wined3d_client_memory *memory = client_memory_from_data(data);
++
++    if (!InterlockedDecrement(&memory->refcount))
++    {
++        InterlockedExchangeAdd(&client_memory_size, -(LONG)memory->size);
++        free(memory->allocation);
++    }
++}
++
++/* Only the immediate context uses the shadow. Commands recorded on a deferred
++ * context invalidate it when the command list is executed, see
++ * wined3d_cs_reference_command_list(). Until then they don't change the
++ * resource, and recording can happen on another thread. */
++static void invalidate_client_shadow(struct wined3d_resource *resource)
++{
++    void *shadow = resource->client.shadow;
++
++    resource->client.shadow = NULL;
++    if (shadow)
++        wined3d_client_memory_decref(shadow);
++}
++
+ static void discard_client_address(struct wined3d_resource *resource)
+ {
+     struct wined3d_client_resource *client = &resource->client;
+ 
++    invalidate_client_shadow(resource);
++
+     client->addr.buffer_object = CLIENT_BO_DISCARDED;
+     client->addr.addr = NULL;
+ }
+@@ -2471,7 +2548,7 @@ static void wined3d_cs_issue_query(struct wined3d_device_context *context,
+ static void wined3d_cs_reference_command_list(struct wined3d_device_context *context, struct wined3d_command_list *list)
+ {
+     struct wined3d_cs *cs = wined3d_cs_from_context(context);
+-    SIZE_T i;
++    SIZE_T i, offset = 0;
+ 
+     if (list->query_count)
+     {
+@@ -2498,7 +2575,19 @@ static void wined3d_cs_reference_command_list(struct wined3d_device_context *con
+         wined3d_cs_reference_command_list(context, list->command_lists[i]);
+ 
+     for (i = 0; i < list->upload_count; ++i)
++    {
+         invalidate_client_address(list->uploads[i].resource);
++        invalidate_client_shadow(list->uploads[i].resource);
++    }
++
++    /* Copies on the GPU don't change the shadow either. */
++    while (offset < list->data_size)
++    {
++        const struct wined3d_cs_packet *packet = wined3d_next_cs_packet(list->data, &offset, ~(SIZE_T)0);
++
++        if (*(const enum wined3d_cs_op *)packet->data == WINED3D_CS_OP_BLT_SUB_RESOURCE)
++            invalidate_client_shadow(((const struct wined3d_cs_blt_sub_resource *)packet->data)->dst_resource);
++    }
+ }
+ 
+ static void wined3d_cs_exec_preload_resource(struct wined3d_cs *cs, const void *data)
+@@ -2603,6 +2692,8 @@ HRESULT wined3d_device_context_emit_map(struct wined3d_device_context *context,
+ 
+     /* We might end up invalidating the resource on the CS thread. */
+     invalidate_client_address(resource);
++    if (context == &context->device->cs->c)
++        invalidate_client_shadow(resource);
+ 
+     if (!(op = wined3d_device_context_require_space(context, sizeof(*op), WINED3D_CS_QUEUE_MAP)))
+         return E_OUTOFMEMORY;
+@@ -2804,6 +2895,9 @@ void wined3d_device_context_emit_blt_sub_resource(struct wined3d_device_context
+      * rename the buffer object, in which case ours is no longer valid. */
+     if (dst_resource->type == WINED3D_RTYPE_BUFFER && dst_box->right - dst_box->left == dst_resource->size)
+         invalidate_client_address(dst_resource);
++    /* The shadow doesn't get the new contents. */
++    if (context == &context->device->cs->c)
++        invalidate_client_shadow(dst_resource);
+ 
+     op = wined3d_device_context_require_space(context, sizeof(*op), WINED3D_CS_QUEUE_DEFAULT);
+     op->opcode = WINED3D_CS_OP_BLT_SUB_RESOURCE;
+@@ -2838,7 +2932,9 @@ static void wined3d_cs_exec_update_sub_resource(struct wined3d_cs *cs, const voi
+ 
+     context = context_acquire(cs->c.device, NULL, 0);
+ 
+-    if (resource->type == WINED3D_RTYPE_BUFFER)
++    if (op->bo.flags & UPLOAD_BO_SHADOWED)
++        wined3d_buffer_update_shadowed(buffer_from_resource(resource), context, &op->bo);
++    else if (resource->type == WINED3D_RTYPE_BUFFER)
+         wined3d_buffer_update_sub_resource(buffer_from_resource(resource),
+                 context, &op->bo, box->left, box->right - box->left);
+     else
+@@ -2851,6 +2947,8 @@ static void wined3d_cs_exec_update_sub_resource(struct wined3d_cs *cs, const voi
+     {
+         if (op->bo.addr.buffer_object)
+             FIXME("Free BO address %s.\n", debug_const_bo_address(&op->bo.addr));
++        else if (op->bo.flags & UPLOAD_BO_CLIENT_MEMORY)
++            wined3d_client_memory_decref((void *)op->bo.addr.addr);
+         else
+             free((void *)op->bo.addr.addr);
+     }
+@@ -2869,6 +2967,9 @@ void wined3d_device_context_emit_update_sub_resource(struct wined3d_device_conte
+      * rename the buffer object, in which case ours is no longer valid. */
+     if (resource->type == WINED3D_RTYPE_BUFFER && box->right - box->left == resource->size)
+         invalidate_client_address(resource);
++    /* The shadow doesn't get the new contents. */
++    if (context == &context->device->cs->c)
++        invalidate_client_shadow(resource);
+ 
+     if (context->ops->map_upload_bo(context, resource, sub_resource_idx, &map_desc, box, WINED3D_MAP_WRITE))
+     {
+@@ -3238,6 +3339,80 @@ static void get_map_pitch(const struct wined3d_format *format, const struct wine
+     }
+ }
+ 
++/* Without ARB_buffer_storage we can't allocate buffer objects from the client
++ * thread. Mapping through the CS thread waits until it executed all commands
++ * that use the resource, for applications that rewrite resources between
++ * draws that's most of the frame. Give them heap memory instead, and let the
++ * CS thread copy it. */
++static bool wined3d_cs_map_discard_heap(struct wined3d_device_context *context, struct wined3d_resource *resource,
++        unsigned int sub_resource_idx, struct wined3d_map_desc *map_desc, const struct wined3d_box *box, uint32_t flags)
++{
++    struct wined3d_client_resource *client = &resource->client;
++    unsigned int width, height, depth;
++    bool shadow = false;
++    void *data;
++    size_t size;
++
++    /* Older applications can draw from mapped buffers, see
++     * wined3d_device_context_flush_mapped_buffer(). */
++    if (context->state->feature_level < WINED3D_FEATURE_LEVEL_10)
++        return false;
++
++    if ((flags & WINED3D_MAP_READ) || (resource->format_attrs & WINED3D_FORMAT_ATTR_PLANAR))
++        return false;
++
++    if (resource->type == WINED3D_RTYPE_BUFFER)
++    {
++        size = width = resource->size;
++        height = depth = 1;
++        shadow = client->shadow_wanted || (resource->bind_flags & (WINED3D_BIND_VERTEX_BUFFER | WINED3D_BIND_INDEX_BUFFER));
++    }
++    else
++    {
++        const struct wined3d_texture *texture = texture_from_resource(resource);
++
++        if (texture->level_count != 1 || texture->swapchain)
++            return false;
++        size = texture->sub_resources[sub_resource_idx].size;
++        width = wined3d_texture_get_level_width(texture, 0);
++        height = wined3d_texture_get_level_height(texture, 0);
++        depth = wined3d_texture_get_level_depth(texture, 0);
++    }
++
++    if (size > WINED3D_MAX_HEAP_MAP_SIZE || box->left || box->top || box->front
++            || box->right != width || box->bottom != height || box->back != depth)
++        return false;
++
++    /* Use the same memory again if the CS thread doesn't need it any more. */
++    if ((data = client->shadow) && !wined3d_client_memory_is_shared(data))
++    {
++        client->shadow = NULL;
++    }
++    else if (!(data = wined3d_client_memory_alloc(size)))
++    {
++        WARN_(d3d_perf)("Failed to allocate client memory.\n");
++        return false;
++    }
++    map_desc->data = data;
++    wined3d_resource_get_sub_resource_map_pitch(resource, sub_resource_idx,
++            &map_desc->row_pitch, &map_desc->slice_pitch);
++
++    invalidate_client_address(resource);
++    invalidate_client_shadow(resource);
++    client->mapped_upload.addr.buffer_object = NULL;
++    client->mapped_upload.addr.addr = data;
++    client->mapped_upload.flags = UPLOAD_BO_UPLOAD_ON_UNMAP | UPLOAD_BO_FREE_ON_UNMAP
++            | UPLOAD_BO_MAPPED_DISCARD | UPLOAD_BO_CLIENT_MEMORY;
++    if (shadow)
++    {
++        wined3d_client_memory_incref(data);
++        client->shadow = data;
++        client->mapped_upload.flags |= UPLOAD_BO_SHADOWED;
++    }
++    client->mapped_box = *box;
++    return true;
++}
++
+ static bool wined3d_cs_map_upload_bo(struct wined3d_device_context *context, struct wined3d_resource *resource,
+         unsigned int sub_resource_idx, struct wined3d_map_desc *map_desc, const struct wined3d_box *box, uint32_t flags)
+ {
+@@ -3264,13 +3439,27 @@ static bool wined3d_cs_map_upload_bo(struct wined3d_device_context *context, str
+         if (flags & WINED3D_MAP_DISCARD)
+         {
+             if (!device->adapter->adapter_ops->adapter_alloc_bo(device, resource, sub_resource_idx, &addr))
+-                return false;
++                return wined3d_cs_map_discard_heap(context, resource, sub_resource_idx, map_desc, box, flags);
+ 
+             /* Limit NOOVERWRITE maps to buffers for now; there are too many
+              * ways that a texture can be invalidated to even count. */
+             if (resource->type == WINED3D_RTYPE_BUFFER)
+                 client->addr = addr;
+         }
++        else if (client->shadow)
++        {
++            wined3d_resource_get_sub_resource_map_pitch(resource, sub_resource_idx,
++                    &map_desc->row_pitch, &map_desc->slice_pitch);
++            map_desc->data = resource_offset_map_pointer(resource, sub_resource_idx, client->shadow, box);
++
++            wined3d_client_memory_incref(client->shadow);
++            client->mapped_upload.addr.buffer_object = NULL;
++            client->mapped_upload.addr.addr = client->shadow;
++            client->mapped_upload.flags = UPLOAD_BO_UPLOAD_ON_UNMAP | UPLOAD_BO_FREE_ON_UNMAP
++                    | UPLOAD_BO_CLIENT_MEMORY | UPLOAD_BO_SHADOWED;
++            client->mapped_box = *box;
++            return true;
++        }
+         else
+         {
+             addr = client->addr;
+@@ -3299,6 +3488,7 @@ static bool wined3d_cs_map_upload_bo(struct wined3d_device_context *context, str
+         {
+             assert(flags & WINED3D_MAP_NOOVERWRITE);
+             WARN_(d3d_perf)("Not accelerating a NOOVERWRITE map because the sub-resource has no valid address.\n");
++            client->shadow_wanted = true;
+             return false;
+         }
+ 
+diff --git a/dlls/wined3d/texture.c b/dlls/wined3d/texture.c
+index 9546c93..931d0d0 100644
+--- a/dlls/wined3d/texture.c
++++ b/dlls/wined3d/texture.c
+@@ -2122,7 +2122,9 @@ void wined3d_texture_update_sub_resource(struct wined3d_texture *texture, unsign
+     full_box = !box->left && !box->top && !box->front
+             && box->right == width && box->bottom == height && box->back == depth;
+ 
+-    if (texture->resource.access & WINED3D_RESOURCE_ACCESS_GPU || !full_box)
++    if (upload_bo->flags & UPLOAD_BO_MAPPED_DISCARD)
++        location = texture->resource.map_binding;
++    else if (texture->resource.access & WINED3D_RESOURCE_ACCESS_GPU || !full_box)
+         location = WINED3D_LOCATION_TEXTURE_RGB;
+     else if (upload_bo->addr.buffer_object)
+         location = WINED3D_LOCATION_BUFFER;
+diff --git a/dlls/wined3d/wined3d_private.h b/dlls/wined3d/wined3d_private.h
+index a0ac1db..57996dc 100644
+--- a/dlls/wined3d/wined3d_private.h
++++ b/dlls/wined3d/wined3d_private.h
+@@ -2501,6 +2501,14 @@ bool wined3d_driver_info_init(struct wined3d_driver_info *driver_info,
+ #define UPLOAD_BO_UPLOAD_ON_UNMAP   0x1
+ #define UPLOAD_BO_RENAME_ON_UNMAP   0x2
+ #define UPLOAD_BO_FREE_ON_UNMAP     0x4
++/* The data comes from a WINED3D_MAP_DISCARD map, put it where such a map would
++ * have written to. */
++#define UPLOAD_BO_MAPPED_DISCARD    0x8
++/* The data is client memory, see wined3d_client_memory_alloc(). */
++#define UPLOAD_BO_CLIENT_MEMORY     0x10
++/* The client memory stays in use for WINED3D_MAP_NOOVERWRITE maps, the client
++ * can write to it at any time. */
++#define UPLOAD_BO_SHADOWED          0x20
+ 
+ struct upload_bo
+ {
+@@ -3248,6 +3256,12 @@ struct wined3d_client_resource
+      * NOOVERWRITE maps from the client thread. */
+     struct wined3d_bo_address addr;
+ 
++    /* Client memory with the resource's contents, for NOOVERWRITE maps when
++     * there's no persistently mapped address. */
++    void *shadow;
++    /* A NOOVERWRITE map would have needed a shadow. */
++    bool shadow_wanted;
++
+     /* The currently mapped upload BO, if applicable, and box. */
+     struct upload_bo mapped_upload;
+     struct wined3d_box mapped_box;
+@@ -3937,6 +3951,9 @@ struct wined3d_buffer
+      * uploaded to BUFFER. */
+     struct wined3d_range *dirty_ranges;
+     SIZE_T dirty_range_count, dirty_ranges_capacity;
++
++    /* The part of resource.client.shadow the CS thread has uploaded. */
++    void *shadow_copy;
+ };
+ 
+ static inline struct wined3d_buffer *buffer_from_resource(struct wined3d_resource *resource)
+@@ -3952,6 +3969,13 @@ static inline void wined3d_buffer_validate_user(struct wined3d_buffer *buffer)
+     list_add_head(&buffer->buffer_object->users, &buffer->bo_user.entry);
+ }
+ 
++void *wined3d_client_memory_alloc(size_t size);
++void wined3d_client_memory_incref(void *data);
++bool wined3d_client_memory_is_shared(const void *data);
++void wined3d_client_memory_decref(void *data);
++
++void wined3d_buffer_update_shadowed(struct wined3d_buffer *buffer, struct wined3d_context *context,
++        const struct upload_bo *upload_bo);
+ void wined3d_buffer_acquire_bo_for_write(struct wined3d_buffer *buffer,
+         struct wined3d_context *context);
+ void wined3d_buffer_cleanup(struct wined3d_buffer *buffer);
+--
+2.43.0
+
