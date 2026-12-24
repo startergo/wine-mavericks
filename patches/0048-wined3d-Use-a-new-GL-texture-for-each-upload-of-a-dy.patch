@@ -1,0 +1,81 @@
+From 7ab30c975ff6057c428b2695e449a62cfc0cdf37 Mon Sep 17 00:00:00 2001
+From: startergo <startergo@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:50:35 +0000
+Subject: [PATCH 48/48] wined3d: Use a new GL texture for each upload of a
+ dynamic 1D texture.
+
+The macOS drivers wait for the GPU when glTexSubImage1D() or glTexImage1D()
+changes a texture that is in use. 3DMark Vantage rewrites small 1D lookup
+tables between draws.
+---
+ dlls/wined3d/texture_gl.c      | 34 ++++++++++++++++++++++++++++++++++
+ dlls/wined3d/wined3d_private.h |  1 +
+ 2 files changed, 35 insertions(+)
+
+diff --git a/dlls/wined3d/texture_gl.c b/dlls/wined3d/texture_gl.c
+index 4fca9f8..e8fc46c 100644
+--- a/dlls/wined3d/texture_gl.c
++++ b/dlls/wined3d/texture_gl.c
+@@ -2150,6 +2150,37 @@ static BOOL wined3d_texture_load_renderbuffer(struct wined3d_texture *texture,
+     return TRUE;
+ }
+ 
++/* The macOS drivers wait for the GPU when glTexSubImage1D(), or
++ * glTexImage1D(), changes a texture that submitted or pending commands use.
++ * Dynamic 1D textures are typically small tables that are rewritten between
++ * draws, so give them a new GL texture for each upload of their whole
++ * contents instead. */
++static void wined3d_texture_gl_rename_1d(struct wined3d_texture_gl *texture_gl, struct wined3d_context_gl *context_gl)
++{
++    struct wined3d_device *device = texture_gl->t.resource.device;
++    struct gl_texture *gl_tex = &texture_gl->texture_rgb;
++
++    if (texture_gl->target != GL_TEXTURE_1D || texture_gl->t.level_count != 1
++            || !(texture_gl->t.resource.usage & WINED3DUSAGE_DYNAMIC)
++            || (texture_gl->t.resource.bind_flags & ~WINED3D_BIND_SHADER_RESOURCE) || !gl_tex->name)
++        return;
++
++    /* A texture that wasn't written yet can't be in use. */
++    if (!(texture_gl->t.flags & WINED3D_TEXTURE_GL_UPLOADED_1D))
++    {
++        texture_gl->t.flags |= WINED3D_TEXTURE_GL_UPLOADED_1D;
++        return;
++    }
++
++    context_gl_resource_released(device, gl_tex->name, FALSE);
++    wined3d_device_gl_retire_view_texture(wined3d_device_gl(device), context_gl, gl_tex->name);
++    gl_tex->name = 0;
++    texture_gl->t.flags &= ~WINED3D_TEXTURE_RGB_ALLOCATED;
++    wined3d_texture_gl_prepare_texture(texture_gl, context_gl, false);
++    device_invalidate_state(device, STATE_GRAPHICS_SHADER_RESOURCE_BINDING);
++    device_invalidate_state(device, STATE_COMPUTE_SHADER_RESOURCE_BINDING);
++}
++
+ static BOOL wined3d_texture_gl_load_texture(struct wined3d_texture_gl *texture_gl,
+         unsigned int sub_resource_idx, struct wined3d_context_gl *context_gl, bool srgb)
+ {
+@@ -2243,6 +2274,9 @@ static BOOL wined3d_texture_gl_load_texture(struct wined3d_texture_gl *texture_g
+ 
+     format = texture_gl->t.resource.format;
+ 
++    if (!srgb)
++        wined3d_texture_gl_rename_1d(texture_gl, context_gl);
++
+     wined3d_texture_get_memory(&texture_gl->t, sub_resource_idx, &context_gl->c, &data);
+     wined3d_texture_gl_upload_data(&context_gl->c, wined3d_const_bo_address(&data), format, &src_box,
+             src_row_pitch, src_slice_pitch, &texture_gl->t, sub_resource_idx, dst_location, 0, 0, 0);
+diff --git a/dlls/wined3d/wined3d_private.h b/dlls/wined3d/wined3d_private.h
+index 4bc0f32..a0ac1db 100644
+--- a/dlls/wined3d/wined3d_private.h
++++ b/dlls/wined3d/wined3d_private.h
+@@ -3400,6 +3400,7 @@ struct wined3d_texture_ops
+ #define WINED3D_TEXTURE_DC_IN_USE           0x00001000
+ #define WINED3D_TEXTURE_DISCARD             0x00002000
+ #define WINED3D_TEXTURE_GET_DC              0x00004000
++#define WINED3D_TEXTURE_GL_UPLOADED_1D      0x00008000
+ #define WINED3D_TEXTURE_DOWNLOADABLE        0x00010000
+ 
+ #define WINED3D_TEXTURE_ASYNC_COLOR_KEY     0x00000001
+-- 
+2.43.0
+
