@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 11:13:39 -0500
+Subject: [PATCH] ntdll: Swap the mxcsr register value between PE and Unix on
+ i386.
+
+Delphi programs unmask floating point exceptions in mxcsr. The Unix side,
+including the macOS frameworks, then ran with them unmasked and could get a
+SIGFPE that it doesn't expect. The dispatchers already switched the x87
+control word, but not mxcsr.
+
+Port of these Wine commits for x86-64:
+8875beb18c ("ntdll: Swap the mxcsr register value between PE and Unix.")
+3cfbf9e3cd ("ntdll: Save mxcsr explicitly in the xsavec code path.")
+---
+ dlls/ntdll/unix/signal_i386.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/dlls/ntdll/unix/signal_i386.c b/dlls/ntdll/unix/signal_i386.c
+index b445b83..32fe084 100644
+--- a/dlls/ntdll/unix/signal_i386.c
++++ b/dlls/ntdll/unix/signal_i386.c
+@@ -518,12 +518,24 @@ struct x86_thread_data
+     UINT               dr7;           /* 1f0 */
+     UINT               frame_size;    /* 1f4 syscall frame size including xstate */
+     UINT               fpcw;          /* 1f8 FPU control word */
++    UINT               mxcsr;         /* 1fc Unix-side mxcsr register */
+ };
+ 
+ C_ASSERT( sizeof(struct x86_thread_data) <= sizeof(((struct teb_data *)0)->cpu_data) );
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct x86_thread_data, gs ) == 0x1d8 );
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct x86_thread_data, frame_size ) == 0x1f4 );
+ C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct x86_thread_data, fpcw ) == 0x1f8 );
++C_ASSERT( offsetof( TEB, GdiTebBatch ) + offsetof( struct x86_thread_data, mxcsr ) == 0x1fc );
++C_ASSERT( offsetof( struct syscall_frame, u.xsave.MxCsr ) == 0x58 );
++
++/* Swap the mxcsr register between the PE and Unix sides. This needs SSE, which all Intel Macs have. */
++#ifdef __APPLE__
++#define SAVE_MXCSR(addr) "stmxcsr " addr "\n\t"
++#define LOAD_MXCSR(addr) "ldmxcsr " addr "\n\t"
++#else
++#define SAVE_MXCSR(addr)
++#define LOAD_MXCSR(addr)
++#endif
+ 
+ static unsigned int frame_size;
+ static unsigned int xstate_size = sizeof(XSAVE_AREA_HEADER);
+@@ -835,7 +847,13 @@ static void fixup_frame_fpu_state( struct syscall_frame *frame, const ucontext_t
+         frame->xstate.CompactionMask = 0x8000000000000000 | user_shared_data->XState.EnabledFeatures;
+     if (fpux)
+     {
++#ifdef __APPLE__
++        DWORD mxcsr = frame->u.xsave.MxCsr;  /* already saved by the dispatcher */
++#endif
+         memcpy( &frame->u.xsave, fpux, sizeof(frame->u.xsave) );
++#ifdef __APPLE__
++        frame->u.xsave.MxCsr = mxcsr;
++#endif
+         if (!user_shared_data->ProcessorFeatures[PF_XMMI_INSTRUCTIONS_AVAILABLE])
+         {
+             fpux_to_fpu( &fsave_buf, &frame->u.xsave );
+@@ -1662,6 +1680,7 @@ __ASM_GLOBAL_FUNC( call_user_mode_callback,
+                    "movl %ebx,%esp\n\t"
+                    "fnclex\n\t"
+                    "fldcw 0x40(%edi)\n\t"      /* prev_frame->fsave.ControlWord */
++                   LOAD_MXCSR("0x58(%edi)")    /* prev_frame->xsave.MxCsr */
+                    "xorl %ebp,%ebp\n\t"
+                    "jmpl *%ecx" )
+ 
+@@ -2564,6 +2583,7 @@ __ASM_GLOBAL_FUNC( signal_start_thread,
+                    "movl %edx,0x38(%eax)\n\t"   /* frame->syscall_cfa */
+                    "movl $0,0x3c(%eax)\n\t"     /* frame->prev_frame */
+                    "fnstcw 0x1f8(%ecx)\n\t"     /* thread_data->fpcw */
++                   SAVE_MXCSR("0x1fc(%ecx)")    /* thread_data->mxcsr */
+                    /* switch to kernel stack */
+                    "leal -4(%eax),%esp\n\t"
+                    "pushl %ecx\n\t"             /* teb */
+@@ -2645,6 +2665,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                     * binutils < 2.25. */
+                    ".byte 0x0f, 0xc7, 0x61, 0x40\n\t" /* xsavec 0x40(%ecx) */
+                    "fnstcw 0x40(%ecx)\n\t"         /* frame->fsave.ControlWord */
++                   SAVE_MXCSR("0x58(%ecx)")        /* frame->xsave.MxCsr */
+                    "jmp 4f\n"
+                    "1:\txsave 0x40(%ecx)\n\t"
+                    "jmp 4f\n"
+@@ -2665,6 +2686,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    __ASM_CFI(".cfi_offset %edi,-20\n\t")
+                    "fnclex\n\t"
+                    "fldcw %fs:0x1f8\n\t"           /* thread_data->fpcw */
++                   LOAD_MXCSR("%fs:0x1fc")         /* thread_data->mxcsr */
+                    "movl 0x1c(%esp),%edx\n\t"      /* frame->eax */
+                    "andl $0xfff,%edx\n\t"          /* syscall number */
+                    "cmpl 8(%ebx),%edx\n\t"         /* table->ServiceLimit */
+@@ -2691,6 +2713,7 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
+                    "jnz 1f\n\t"
+                    "fnclex\n\t"
+                    "fldcw 0x40(%esp)\n\t"          /* frame->fsave.ControlWord */
++                   LOAD_MXCSR("0x58(%esp)")        /* frame->xsave.MxCsr */
+                    "jmp 3f\n"
+                    "1:\tcmpb $0,0x7ffe0285\n\t"    /* user_shared_data->ProcessorFeatures[PF_XSAVE_ENABLED] */
+                    "jz 1f\n\t"
+@@ -2832,6 +2855,7 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    "movl %ebp,0x34(%ecx)\n\t"
+                    __ASM_CFI_REG_IS_AT1(ebp, ecx, 0x34)
+                    "fnstcw 0x40(%ecx)\n\t"     /* frame->fsave.ControlWord */
++                   SAVE_MXCSR("0x58(%ecx)")    /* frame->xsave.MxCsr */
+                    "movl 12(%esp),%edx\n\t"    /* args */
+                    "movl %edx,-16(%ecx)\n\t"
+                    "movl (%esp),%eax\n\t"      /* handle */
+@@ -2847,12 +2871,14 @@ __ASM_GLOBAL_FUNC( __wine_unix_call_dispatcher,
+                    __ASM_CFI(".cfi_offset %edi,-20\n\t")
+                    "fnclex\n\t"
+                    "fldcw %fs:0x1f8\n\t"       /* thread_data->fpcw */
++                   LOAD_MXCSR("%fs:0x1fc")     /* thread_data->mxcsr */
+                    "call *(%eax,%edx,4)\n\t"
+                    "leal 16(%esp),%esp\n\t"
+                    "testl $0x7fff,(%esp)\n\t"  /* frame->restore_flags */
+                    "jnz " __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_return") "\n\t"
+                    "fnclex\n\t"
+                    "fldcw 0x40(%esp)\n\t"      /* frame->fsave.ControlWord */
++                   LOAD_MXCSR("0x58(%esp)")    /* frame->xsave.MxCsr */
+                    "movl 0x08(%esp),%ecx\n\t"  /* frame->eip */
+                    /* switch to user stack */
+                    "movl 0x0c(%esp),%esp\n\t"  /* frame->esp */
+-- 
+2.54.0
+

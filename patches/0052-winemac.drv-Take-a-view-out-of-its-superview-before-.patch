@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 11:13:39 -0500
+Subject: [PATCH] winemac.drv: Take a view out of its superview before
+ re-ordering it on macOS 10.9.
+
+This works around a Cocoa bug on 10.9 and earlier that causes an exception and
+a hang if the view is being re-ordered within its current superview.
+
+Wine had this workaround (887db3403e) until 5fdc4d0394 ("winemac: Remove
+pre-macOS 10.12 workarounds.") removed it.
+---
+ dlls/winemac.drv/cocoa_window.m | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 44b0f75..5138ecd 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3611,6 +3611,10 @@ void macdrv_set_view_superview(WineContentView *view, WineContentView *parent, W
+         WineWindow* oldWindow = (WineWindow*)[view window];
+         WineWindow* newWindow = (WineWindow*)[superview window];
+ 
++        /* On 10.9 and earlier, re-ordering a view within its current superview
++           can raise an exception and hang, so take it out first. */
++        if (floor(NSAppKitVersionNumber) <= 1265 /*NSAppKitVersionNumber10_9*/)
++            [view removeFromSuperview];
+         if (prev)
+             [superview addSubview:view positioned:NSWindowBelow relativeTo:prev];
+         else
+-- 
+2.54.0
+
