@@ -1,0 +1,69 @@
+From c7b77a5ff4248c12b401d911ca1f77663ab72c42 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:37:40 +0000
+Subject: [PATCH 58/59] wined3d: Keep the buffer of the dummy buffer texture.
+
+The buffer was deleted right after glTexBuffer(). The texture should keep
+its storage, but with Apple's OpenGL drivers it has none then. A program
+that reads a buffer texture without storage is run in software
+(kCGLCPGPUVertexProcessing and kCGLCPGPUFragmentProcessing are 0).
+---
+ dlls/wined3d/device.c     | 15 +++++++++------
+ dlls/wined3d/wined3d_gl.h |  1 +
+ 2 files changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/wined3d/device.c b/dlls/wined3d/device.c
+index 509008d..dd2f306 100644
+--- a/dlls/wined3d/device.c
++++ b/dlls/wined3d/device.c
+@@ -655,18 +655,18 @@ static void wined3d_device_gl_create_dummy_textures(struct wined3d_device_gl *de
+ 
+     if (gl_info->supported[ARB_TEXTURE_BUFFER_OBJECT])
+     {
+-        GLuint buffer;
+-
+-        GL_EXTCALL(glGenBuffers(1, &buffer));
+-        GL_EXTCALL(glBindBuffer(GL_TEXTURE_BUFFER, buffer));
++        GL_EXTCALL(glGenBuffers(1, &textures->buffer));
++        GL_EXTCALL(glBindBuffer(GL_TEXTURE_BUFFER, textures->buffer));
+         GL_EXTCALL(glBufferData(GL_TEXTURE_BUFFER, sizeof(color), &color, GL_STATIC_DRAW));
+         GL_EXTCALL(glBindBuffer(GL_TEXTURE_BUFFER, 0));
+ 
+         gl_info->gl_ops.gl.p_glGenTextures(1, &textures->tex_buffer);
+         TRACE("Dummy buffer texture given name %u.\n", textures->tex_buffer);
+         gl_info->gl_ops.gl.p_glBindTexture(GL_TEXTURE_BUFFER, textures->tex_buffer);
+-        GL_EXTCALL(glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA8, buffer));
+-        GL_EXTCALL(glDeleteBuffers(1, &buffer));
++        /* Keep the buffer: for the OpenGL drivers in Mac OS X a texture has no
++         * storage once its buffer is deleted, and they use software rendering
++         * with programs that access it. */
++        GL_EXTCALL(glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA8, textures->buffer));
+     }
+ 
+     if (gl_info->supported[ARB_TEXTURE_MULTISAMPLE])
+@@ -711,7 +711,10 @@ static void wined3d_device_gl_destroy_dummy_textures(struct wined3d_device_gl *d
+     }
+ 
+     if (gl_info->supported[ARB_TEXTURE_BUFFER_OBJECT])
++    {
+         gl_info->gl_ops.gl.p_glDeleteTextures(1, &dummy_textures->tex_buffer);
++        GL_EXTCALL(glDeleteBuffers(1, &dummy_textures->buffer));
++    }
+ 
+     if (gl_info->supported[EXT_TEXTURE_ARRAY])
+     {
+diff --git a/dlls/wined3d/wined3d_gl.h b/dlls/wined3d/wined3d_gl.h
+index 33b401f..fb7b49c 100644
+--- a/dlls/wined3d/wined3d_gl.h
++++ b/dlls/wined3d/wined3d_gl.h
+@@ -876,6 +876,7 @@ struct wined3d_dummy_textures
+     GLuint tex_1d_array;
+     GLuint tex_2d_array;
+     GLuint tex_buffer;
++    GLuint buffer;
+     GLuint tex_2d_ms;
+     GLuint tex_2d_ms_array;
+ };
+-- 
+2.43.0
+
