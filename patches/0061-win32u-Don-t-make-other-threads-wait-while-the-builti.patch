@@ -1,0 +1,68 @@
+From 19cafcbbef9d4fb0a1ca148f38791d64b3761628 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 02:09:18 +0000
+Subject: [PATCH] win32u: Don't make other threads wait while the builtin
+ classes are registered.
+
+pthread_once() blocks every other caller until register_builtins() returns.
+Loading the cursors of the classes calls back into PE code, which can wait for
+the loader lock. If another thread registers a class or creates its desktop
+window while holding the loader lock (for instance in the DllMain of a DLL being
+loaded), the two threads deadlock. This hangs Futuremark SystemInfo's
+FMSIScan.exe now and then, with one thread loading ddraw, so 3DMark Vantage
+stays at "Scanning system".
+
+Let each thread that arrives before the end go through the classes itself, and
+hold a lock only while a class is registered. The cursors are shared.
+---
+ dlls/win32u/class.c | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/win32u/class.c b/dlls/win32u/class.c
+index 3ebef66..7e53330 100644
+--- a/dlls/win32u/class.c
++++ b/dlls/win32u/class.c
+@@ -1068,6 +1068,7 @@ ATOM get_builtin_class_atom( enum ntuser_client_procs proc )
+  */
+ static void register_builtin( enum ntuser_client_procs proc )
+ {
++    static pthread_mutex_t builtin_mutex = PTHREAD_MUTEX_INITIALIZER;
+     struct builtin_class_descr *descr = builtin_classes + proc;
+     UNICODE_STRING name, version = { .Length = 0 };
+     WCHAR nameW[64];
+@@ -1089,8 +1090,13 @@ static void register_builtin( enum ntuser_client_procs proc )
+     asciiz_to_unicode( nameW, descr->name );
+     RtlInitUnicodeString( &name, nameW );
+ 
+-    if ((descr->atom = NtUserRegisterClassExWOW( &class, &name, &version, NULL, MAKE_FNID(proc), 0, NULL ))) return;
+-    if (class.hCursor) NtUserDestroyCursor( class.hCursor, 0 );
++    /* another thread may have registered the class while the cursor was loading */
++    pthread_mutex_lock( &builtin_mutex );
++    if (!descr->atom)
++        descr->atom = NtUserRegisterClassExWOW( &class, &name, &version, NULL, MAKE_FNID(proc), 0, NULL );
++    pthread_mutex_unlock( &builtin_mutex );
++
++    if (!descr->atom && class.hCursor) NtUserDestroyCursor( class.hCursor, 0 );
+ }
+ 
+ static void register_builtins(void)
+@@ -1112,8 +1118,14 @@ static void register_builtins(void)
+  */
+ void register_builtin_classes(void)
+ {
+-    static pthread_once_t init_once = PTHREAD_ONCE_INIT;
+-    pthread_once( &init_once, register_builtins );
++    static LONG registered;
++
++    /* Don't make other threads wait for the first one, as pthread_once() would: loading
++     * the cursors calls back into PE code, which may need the loader lock that a thread
++     * creating its desktop window while loading a DLL already holds. */
++    if (InterlockedCompareExchange( &registered, 0, 0 )) return;
++    register_builtins();
++    InterlockedExchange( &registered, 1 );
+ }
+ 
+ /***********************************************************************
+-- 
+2.43.0
+
