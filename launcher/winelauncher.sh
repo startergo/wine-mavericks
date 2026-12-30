@@ -77,6 +77,28 @@ clean_leftovers() {
     done
 }
 
+# Wine's d3dcompiler_43 gets some shaders of 3DMark Vantage wrong (black squares for the
+# asteroids of the second game, one flag instead of twelve). Its installer brings Microsoft's
+# DLL, but Wine prefers its own, so make this program use the installed one. Vantage keeps its
+# compiled shaders: drop those made before, it makes them again.
+setup_vantage() {
+    local exe dll="$WINEPREFIX/drive_c/windows/system32/d3dcompiler_43.dll"
+    local key='AppDefaults\\3DMarkVantage.exe\\DllOverrides'
+    for exe in "$WINEPREFIX"/drive_c/Program\ Files*/Futuremark/3DMark\ Vantage/3DMarkVantage.exe; do
+        [ -f "$exe" ] || continue
+        # the program is 32-bit, a 64-bit bottle has its DLLs in syswow64
+        [ -d "$WINEPREFIX/drive_c/windows/syswow64" ] && dll="$WINEPREFIX/drive_c/windows/syswow64/d3dcompiler_43.dll"
+        # Wine's own DLLs say so right after the DOS header
+        [ -f "$dll" ] && ! head -c 128 "$dll" | grep -q -a "Wine \(builtin\|placeholder\) DLL" || return 0
+        # a choice that is there already stays
+        grep -q -F "$key" "$WINEPREFIX/user.reg" 2>/dev/null && return 0
+        "$WINE" reg add "HKCU\\Software\\Wine\\AppDefaults\\3DMarkVantage.exe\\DllOverrides" \
+            /v d3dcompiler_43 /d native,builtin /f > /dev/null 2>&1 < /dev/null || return 0
+        rm -f "$WINEPREFIX/drive_c/ProgramData/Futuremark/3DMark Vantage/cache/"*
+        return 0
+    done
+}
+
 # Start a Wine command in the background, detached from the caller, with its
 # output in a log named after the program.
 launch() { # bottle logname workdir cmd...
@@ -84,6 +106,7 @@ launch() { # bottle logname workdir cmd...
     need_wine
     set_env "$bottle"
     clean_leftovers
+    setup_vantage
     local log="$LOGS/$(clean_name "$logname").log"
     {
         echo "=== $(date '+%Y-%m-%d %H:%M:%S')  bottle: $bottle"
