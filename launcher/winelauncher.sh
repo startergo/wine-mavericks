@@ -60,12 +60,30 @@ set_env() {
     if [ "$DEBUG" = 1 ]; then unset WINEDEBUG; else export WINEDEBUG=-all; fi
 }
 
+# Programs made with an old Flash projector (the splash screen of 3DMark Vantage) unpack
+# into Temp/wrdNNNN.~lk and quit at once when that folder is there already. The name comes
+# from the time since the Mac was started, so one that a killed program left behind gets
+# in the way again after the next restarts. Remove those that nothing has open.
+clean_leftovers() {
+    local d now
+    now="$(date +%s)"
+    for d in "$WINEPREFIX"/drive_c/users/*/AppData/Local/Temp/wrd*.~lk \
+             "$WINEPREFIX"/drive_c/users/*/Local\ Settings/Temp/wrd*.~lk \
+             "$WINEPREFIX"/drive_c/users/*/Temp/wrd*.~lk; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        # a program that is just starting may not have its files open yet
+        [ $((now - $(stat -f %m "$d"))) -gt 5 ] || continue
+        [ -n "$(/usr/sbin/lsof -t +D "$d" 2>/dev/null)" ] || rm -rf "$d"
+    done
+}
+
 # Start a Wine command in the background, detached from the caller, with its
 # output in a log named after the program.
 launch() { # bottle logname workdir cmd...
     local bottle="$1" logname="$2" dir="$3"; shift 3
     need_wine
     set_env "$bottle"
+    clean_leftovers
     local log="$LOGS/$(clean_name "$logname").log"
     {
         echo "=== $(date '+%Y-%m-%d %H:%M:%S')  bottle: $bottle"
