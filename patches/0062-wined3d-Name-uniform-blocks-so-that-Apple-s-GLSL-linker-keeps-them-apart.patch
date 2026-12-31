@@ -1,0 +1,153 @@
+From a3338bb0b797e672055a1a9dbc4640cc91adaa80 Mon Sep 17 00:00:00 2001
+From: startergo <7897244+startergo@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 00:45:57 +0000
+Subject: [PATCH] wined3d: Name uniform blocks so that Apple's GLSL linker
+ keeps them apart.
+
+The GLSL linker of Mac OS X 10.9 may exchange the contents of uniform blocks
+when a program has many of them. In 3DMark Vantage's first graphics test the
+rock shader got light matrices instead of the parameters of its main light,
+and the cave was dark. A test with random programs of up to 16 uniform blocks
+showed wrong contents in 136 of 1500 programs, with the driver of the Radeon
+HD 5870 and with Apple's software renderer.
+
+The linker keeps the blocks in hash tables with open addressing, and copies
+from one table to another don't always keep the order. Use block names whose
+hashes all belong to the first slot of the tables, which keeps the order in
+every copy. The same test shows no wrong contents with these names.
+---
+ dlls/wined3d/glsl_shader.c | 67 ++++++++++++++++++++++++++++++++++----
+ 1 file changed, 60 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/wined3d/glsl_shader.c b/dlls/wined3d/glsl_shader.c
+index 8482fde..2d86632 100644
+--- a/dlls/wined3d/glsl_shader.c
++++ b/dlls/wined3d/glsl_shader.c
+@@ -902,11 +902,59 @@ static BOOL shader_glsl_use_layout_binding_qualifier(const struct wined3d_gl_inf
+     return gl_info->supported[ARB_SHADING_LANGUAGE_420PACK] && shader_glsl_use_layout_qualifier(gl_info);
+ }
+ 
++/* Get the name of the uniform block of a constant buffer, or of the packed
++ * ld-only resources if "idx" is WINED3D_MAX_CBS.
++ *
++ * The GLSL linker of Mac OS X 10.9 (libGLProgrammability) keeps the uniform
++ * blocks of a program in hash tables with open addressing, and copies them
++ * from one table to another. When names collide, a copy may have another
++ * order than the original. The block index is taken from one table and the
++ * place of the data from another, so that some blocks get each other's
++ * contents. The software renderer is affected as well.
++ *
++ * With these prefixes all the names have a hash which is a multiple of 17, 31,
++ * 67 and 127, the sizes of the tables. All of them belong to the first slot of
++ * a table then, and every copy keeps the order. The hash of a name shorter
++ * than 32 characters is
++ *     for (h = i = strlen(name); i; --i)
++ *         h ^= (h << 5) + (h >> 2) + name[i - 1];
++ * i.e. the prefixes need to be changed with the rest of the name. */
++static void shader_glsl_get_uniform_block_name(struct wined3d_string_buffer *name,
++        enum wined3d_shader_type type, unsigned int idx)
++{
++    static const char prefixes[][WINED3D_MAX_CBS + 1][7] =
++    {
++        /* WINED3D_SHADER_TYPE_PIXEL */
++        {"advfa8", "acmcg1", "aaspct", "aceai0", "aa0au6", "adwadu", "akfqrx", "alfydx",
++         "arjpsq", "aayzux", "afxjtu", "aamn44", "adsidl", "aai0qt", "azyjea", "afwuej"},
++        /* WINED3D_SHADER_TYPE_VERTEX */
++        {"acl4n8", "aee6yx", "aivrb1", "afshmt", "a0dtv3", "avsgyp", "ajcto8", "abky8d",
++         "aevvm9", "anudhz", "awx0ft", "abkkcm", "ajhekk", "abksym", "agnvqk", "aq0w6d"},
++        /* WINED3D_SHADER_TYPE_GEOMETRY */
++        {"abg0ni", "acbgtf", "aboo6e", "aglchw", "aelcd6", "abhxgl", "bbkefc", "abz2a4",
++         "aa6b7a", "afhs27", "aboapm", "a5bxaf", "apyyp4", "aiy5ny", "aajjun", "aag2nf"},
++        /* WINED3D_SHADER_TYPE_HULL */
++        {"aayjnk", "afgnbr", "acfxob", "abtvfy", "aayiz7", "acua5w", "aawluw", "adkptf",
++         "adkvff", "agw7et", "ado5zc", "aaucg9", "afui7d", "amotr9", "acxuu9", "anh2hy"},
++        /* WINED3D_SHADER_TYPE_DOMAIN */
++        {"akrz1v", "acssez", "aigsd0", "agaofg", "aapfzh", "aajtbj", "adjvog", "aauykm",
++         "ajcgck", "ajpo29", "abjf38", "abiunm", "aptz8t", "ad1elt", "acagxi", "azbvrn"},
++        /* WINED3D_SHADER_TYPE_COMPUTE */
++        {"ak4jj0", "aevddg", "adiszx", "af9xm7", "amlvjg", "akrey5", "abpoyw", "abgjjz",
++         "aduhmh", "aaofjd", "afbnax", "ab6uw5", "ae6jrw", "aeg9a5", "aeyb62", "aedvpz"},
++    };
++    const char *stage = shader_glsl_get_prefix(type);
++
++    if (idx == WINED3D_MAX_CBS)
++        string_buffer_sprintf(name, "%s_block_%s_ldbuf", prefixes[type][idx], stage);
++    else
++        string_buffer_sprintf(name, "%s_block_%s_cb%u", prefixes[type][idx], stage, idx);
++}
++
+ static void shader_glsl_init_uniform_block_bindings(const struct wined3d_gl_info *gl_info,
+         struct shader_glsl_priv *priv, GLuint program_id,
+         const struct wined3d_shader_reg_maps *reg_maps)
+ {
+-    const char *prefix = shader_glsl_get_prefix(reg_maps->shader_version.type);
+     struct wined3d_string_buffer *name;
+     unsigned int i, base, count;
+     GLuint block_idx;
+@@ -921,13 +969,13 @@ static void shader_glsl_init_uniform_block_bindings(const struct wined3d_gl_info
+         if (!reg_maps->cb_sizes[i])
+             continue;
+ 
+-        string_buffer_sprintf(name, "block_%s_cb%u", prefix, i);
++        shader_glsl_get_uniform_block_name(name, reg_maps->shader_version.type, i);
+         block_idx = GL_EXTCALL(glGetUniformBlockIndex(program_id, name->buffer));
+         GL_EXTCALL(glUniformBlockBinding(program_id, block_idx, base + i));
+     }
+     if (reg_maps->packed_ld_count)
+     {
+-        string_buffer_sprintf(name, "block_%s_ldbuf", prefix);
++        shader_glsl_get_uniform_block_name(name, reg_maps->shader_version.type, WINED3D_MAX_CBS);
+         block_idx = GL_EXTCALL(glGetUniformBlockIndex(program_id, name->buffer));
+         if (block_idx != GL_INVALID_INDEX)
+             GL_EXTCALL(glUniformBlockBinding(program_id, block_idx, gl_info->limits.ld_buffer_binding));
+@@ -2452,6 +2500,7 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
+     unsigned int uniform_block_base, uniform_block_count;
+     enum wined3d_shader_resource_type resource_type;
+     const struct wined3d_shader_lconst *lconst;
++    struct wined3d_string_buffer *block_name;
+     const char *prefix;
+     unsigned int i;
+     uint32_t map;
+@@ -2564,6 +2613,7 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
+         shader_addline(buffer, "uniform vec4 %s_icb[%u];\n", prefix, reg_maps->icb->vec4_count);
+ 
+     /* Declare constant buffers */
++    block_name = string_buffer_get(ctx_priv->string_buffers);
+     wined3d_gl_limits_get_uniform_block_range(&gl_info->limits, version->type,
+             &uniform_block_base, &uniform_block_count);
+     for (i = 0; i < min(uniform_block_count, WINED3D_MAX_CBS); ++i)
+@@ -2573,8 +2623,9 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
+             shader_addline(buffer, "layout(std140");
+             if (shader_glsl_use_layout_binding_qualifier(gl_info))
+                 shader_addline(buffer, ", binding = %u", uniform_block_base + i);
+-            shader_addline(buffer, ") uniform block_%s_cb%u { vec4 %s_cb%u[%u]; };\n",
+-                    prefix, i, prefix, i, reg_maps->cb_sizes[i]);
++            shader_glsl_get_uniform_block_name(block_name, version->type, i);
++            shader_addline(buffer, ") uniform %s { vec4 %s_cb%u[%u]; };\n",
++                    block_name->buffer, prefix, i, reg_maps->cb_sizes[i]);
+         }
+     }
+ 
+@@ -2587,8 +2638,9 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
+         shader_addline(buffer, "layout(std140");
+         if (shader_glsl_use_layout_binding_qualifier(gl_info))
+             shader_addline(buffer, ", binding = %u", gl_info->limits.ld_buffer_binding);
+-        shader_addline(buffer, ") uniform block_%s_ldbuf { uvec4 %s_ldbuf[%u]; };\n",
+-                prefix, prefix, gl_info->limits.ld_buffer_size);
++        shader_glsl_get_uniform_block_name(block_name, version->type, WINED3D_MAX_CBS);
++        shader_addline(buffer, ") uniform %s { uvec4 %s_ldbuf[%u]; };\n",
++                block_name->buffer, prefix, gl_info->limits.ld_buffer_size);
+         shader_addline(buffer, "uvec4 %s_ldbuf_fetch(int r, int x, int l)\n{\n", prefix);
+         shader_addline(buffer, "    uvec4 h = %s_ldbuf[r];\n", prefix);
+         shader_addline(buffer, "    uint o = h.x, w = h.y;\n");
+@@ -2597,6 +2649,7 @@ static void shader_generate_glsl_declarations(const struct wined3d_context_gl *c
+         shader_addline(buffer, "    return x >= 0 && uint(x) < w ? %s_ldbuf[int(o) + x] : uvec4(0u);\n}\n",
+                 prefix);
+     }
++    string_buffer_release(ctx_priv->string_buffers, block_name);
+ 
+     /* Declare texture samplers */
+     for (i = 0; i < reg_maps->sampler_map.count - reg_maps->packed_ld_count; ++i)
+-- 
+2.43.0
+
